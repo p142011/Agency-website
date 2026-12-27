@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#09090c">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src data:; connect-src https://*.supabase.co; base-uri 'none'; form-action 'none'">
+<title>Editor application | Cutline Studio</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2313131a'/%3E%3Cpath d='M16 5v22' stroke='%234da3ff' stroke-width='3'/%3E%3Cpath d='M5 11h8v4H5zM19 17h8v4h-8z' fill='%238f7bff'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* ===== 1. Design tokens (change colours and fonts here) ===== */
+:root{
+  --ink:#09090c; --charcoal:#111117; --panel:#181820; --line:#2a2a36;
+  --text:#ececf3; --muted:#a2a2b3; --violet:#8f7bff; --blue:#4da3ff;
+  --display:"Bricolage Grotesque",system-ui,sans-serif;
+  --body:"Instrument Sans",system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --wrap:1140px; --pad:clamp(20px,5vw,40px); --space:clamp(72px,11vw,132px);
+  --ease:cubic-bezier(.2,.8,.2,1);
+}
+/* ===== 2. Base ===== */
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth;scroll-padding-top:76px;-webkit-text-size-adjust:100%}
+body{background:var(--ink);color:var(--text);font:400 1rem/1.65 var(--body);overflow-x:hidden}
+h1,h2,h3{font-family:var(--display);line-height:1.08;letter-spacing:-.02em;text-wrap:balance}
+h1{font-size:clamp(2.6rem,8.4vw,5.6rem);font-weight:700}
+h2{font-size:clamp(2rem,5vw,3.2rem);font-weight:700}
+h3{font-size:1.3rem;font-weight:500}
+a{color:inherit}
+ul,ol{list-style:none}
+button,input,select,textarea{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
+.wrap{width:min(var(--wrap),100% - var(--pad)*2);margin-inline:auto}
+.section{padding-block:var(--space)}
+.alt{background:var(--charcoal);border-block:1px solid var(--line)}
+.head{max-width:640px;margin-bottom:48px}
+.head p{color:var(--muted);margin-top:16px;font-size:1.08rem}
+.muted{color:var(--muted)}
+.skip{position:absolute;left:12px;top:-80px;background:var(--text);color:var(--ink);padding:10px 16px;border-radius:8px;z-index:100}
+.skip:focus{top:12px}
+/* ===== 3. Buttons ===== */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;padding:12px 24px;border-radius:10px;border:1px solid transparent;font-weight:600;text-decoration:none;cursor:pointer;transition:transform .25s var(--ease),background-color .25s,border-color .25s,box-shadow .25s}
+.btn:active{transform:scale(.97)}
+.btn-primary{background:var(--text);color:var(--ink)}
+.btn-ghost{border-color:var(--line);background:transparent}
+@media (hover:hover){
+  .btn-primary:hover{background:#fff;box-shadow:0 0 0 4px rgba(143,123,255,.35);transform:translateY(-2px)}
+  .btn-ghost:hover{border-color:var(--violet);transform:translateY(-2px)}
+}
+/* ===== 11. Contact ===== */
+form{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:clamp(20px,4vw,32px)}
+.field{margin-bottom:18px}
+.field label{display:block;font-weight:600;font-size:.93rem;margin-bottom:6px}
+.field input,.field select,.field textarea{width:100%;background:var(--ink);border:1px solid var(--line);border-radius:10px;padding:12px 14px;min-height:48px}
+.field textarea{min-height:120px;resize:vertical}
+.field [aria-invalid="true"]{border-color:#ff7b8a}
+.error{color:#ff9aa6;font-size:.88rem;margin-top:4px}
+.notice{border:1px solid rgba(77,163,255,.45);background:rgba(77,163,255,.09);border-radius:10px;padding:12px 14px;font-size:.92rem;margin-bottom:20px}
+.status:not(:empty){margin-top:16px;padding:14px;border-radius:10px;background:rgba(143,123,255,.16)}
+form .btn{width:100%}
+form .btn:disabled{opacity:.6;cursor:wait;transform:none;box-shadow:none}
+.status.is-error{background:rgba(255,123,138,.14);border:1px solid rgba(255,123,138,.5)}
+.hp{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}
+.check{display:flex;gap:14px;align-items:flex-start;padding:12px 0;border-bottom:1px solid var(--line);cursor:pointer}
+.check input{width:22px;height:22px;accent-color:var(--violet);flex:none;margin-top:2px}
+
+main{width:min(640px,100% - var(--pad)*2);margin-inline:auto;padding-block:32px 72px}
+.back{display:inline-block;color:var(--muted);padding:10px 0;margin-bottom:16px}
+h1{font-size:clamp(2.1rem,7vw,3.2rem);margin-bottom:12px}
+.intro{color:var(--muted);margin-bottom:28px}
+fieldset{border:0;margin-bottom:18px}
+legend{font-weight:600;font-size:.93rem;margin-bottom:2px}
+</style>
+</head>
+<body>
+<main>
+  <a class="back" href="./">&larr; Back to Cutline Studio</a>
+  <h1>Editor application</h1>
+  <p class="intro">Joining is free. You never pay to apply. We review every application and reply by email.</p>
+  <form id="apply" novalidate>
+    <div class="hp" aria-hidden="true"><label for="a-ref">Leave this empty</label><input id="a-ref" name="ref_code" tabindex="-1" autocomplete="off"></div>
+    <div class="field"><label for="a-name">Full name</label><input id="a-name" name="name" autocomplete="name" minlength="2" maxlength="100" required></div>
+    <div class="field"><label for="a-email">Email</label><input id="a-email" name="email" type="email" autocomplete="email" maxlength="254" required></div>
+    <fieldset><legend>Software you use</legend>
+      <label class="check"><input type="checkbox" name="software" value="Premiere Pro">Premiere Pro</label>
+      <label class="check"><input type="checkbox" name="software" value="After Effects">After Effects</label>
+      <label class="check"><input type="checkbox" name="software" value="CapCut">CapCut</label>
+      <label class="check"><input type="checkbox" name="software" value="DaVinci Resolve">DaVinci Resolve</label>
+      <label class="check"><input type="checkbox" name="software" value="Final Cut Pro">Final Cut Pro</label>
+    </fieldset>
+    <div class="field"><label for="a-skills">Other skills or software (optional)</label><input id="a-skills" name="skills" maxlength="300" placeholder="Captions, motion graphics, colour, Photoshop"></div>
+    <div class="field"><label for="a-exp">Editing experience</label>
+      <select id="a-exp" name="experience" required>
+        <option value="">Choose…</option>
+        <option>Less than 1 year</option>
+        <option>1 to 2 years</option>
+        <option>3 to 5 years</option>
+        <option>More than 5 years</option>
+      </select></div>
+    <div class="field"><label for="a-url">Portfolio link</label><input id="a-url" name="portfolio" type="url" maxlength="300" placeholder="https://" required></div>
+    <div class="field"><label for="a-intro">Short introduction (at least 30 characters)</label><textarea id="a-intro" name="intro" minlength="30" maxlength="1000" required></textarea></div>
+    <label class="check" style="margin-bottom:20px"><input type="checkbox" name="consent" required>I agree that Cutline Studio may save these details to review my application and contact me.</label>
+    <button class="btn btn-primary" type="submit">Send application</button>
+    <p class="status" role="status" aria-live="polite"></p>
+    <noscript><p class="notice">Turn on JavaScript to use this form.</p></noscript>
+  </form>
+</main>
+<script>
+'use strict';
+/* Sirf PUBLISHABLE key. service_role / secret key yahan KABHI na daalein. */
+const URL_BASE = 'https://aqhrhplsisrcjznhzsin.supabase.co', KEY = 'sb_publishable__l7K2sRpSNDr5evXNbgY3A_rAKKZf1x';
+const form = document.getElementById('apply');
+const btn = form.querySelector('button[type="submit"]');
+const box = form.querySelector('.status');
+const openedAt = Date.now();
+let sending = false;
+
+function say(text, isError){
+  box.textContent = text;
+  box.classList.toggle('is-error', !!isError);
+}
+function problem(){
+  const e = form.elements;
+  const software = new FormData(form).getAll('software');
+  if (e.name.value.trim().length < 2) return [e.name, 'Enter your full name.'];
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e.email.value.trim())) return [e.email, 'Enter an email like name@example.com.'];
+  if (!software.length && !e.skills.value.trim()) return [form.querySelector('[name="software"]'), 'Tick at least one software, or write your skills.'];
+  if (!e.experience.value) return [e.experience, 'Choose your experience.'];
+  if (!/^https:\/\/\S+$/.test(e.portfolio.value.trim())) return [e.portfolio, 'Portfolio link must start with https://'];
+  if (e.intro.value.trim().length < 30) return [e.intro, 'Your introduction needs at least 30 characters.'];
+  if (!e.consent.checked) return [e.consent, 'Please tick the agreement box.'];
+  return null;
+}
+form.addEventListener('input', e => e.target.removeAttribute('aria-invalid'));
+form.addEventListener('submit', async ev => {
+  ev.preventDefault();
+  if (sending) return;
+  say('');
+  const bad = problem();
+  if (bad) { bad[0].setAttribute('aria-invalid', 'true'); bad[0].focus(); return say(bad[1], true); }
+  const e = form.elements;
+  if (e.ref_code.value) return say('Your application could not be sent. Reload the page and try again.', true);
+  if (Date.now() - openedAt < 3000) return say('Please wait a moment, then send again.', true);
+
+  sending = true; btn.disabled = true; btn.textContent = 'Sending…';
+  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 15000);
+  try {
+    const res = await fetch(URL_BASE + '/rest/v1/rpc/submit_editor_application', {
+      method:'POST',
+      headers:{ apikey:KEY, 'Content-Type':'application/json' },
+      signal:stop.signal,
+      body:JSON.stringify({
+        p_name:e.name.value.trim(), p_email:e.email.value.trim(),
+        p_software:new FormData(form).getAll('software').join(', '), p_skills:e.skills.value.trim(),
+        p_experience:e.experience.value, p_portfolio_url:e.portfolio.value.trim(), p_intro:e.intro.value.trim()
+      })
+    });
+    if (!res.ok) {
+      const info = await res.json().catch(() => ({}));
+      const problem = new Error(res.status === 429 ? 'limit' : 'server');
+      problem.detail = [res.status, info.code, info.message].filter(Boolean).join(' | ');
+      throw problem;
+    }
+    form.reset();
+    say('Thank you. Your application has been received. We will reply by email.');
+  } catch (err) {
+    say(err.message === 'limit' ? 'The form is very busy right now. Please try again later.'
+      : 'Your application could not be sent. Please try again. (Error: ' + (err.detail || err.name + ' ' + err.message) + ')', true);
+  } finally {
+    clearTimeout(timer);
+    sending = false; btn.disabled = false; btn.textContent = 'Send application';
+  }
+});
+</script>
+</body>
+</html>

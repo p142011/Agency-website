@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#09090c">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src https://*.supabase.co; base-uri 'none'; form-action 'none'">
+<title>Admin | Cutline Studio</title>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="admin.css">
+</head>
+<body>
+<main id="auth" class="auth">
+  <h1>Cutline Admin</h1>
+  <p id="auth-msg" class="msg" role="status">Loading…</p>
+
+  <form id="login" hidden>
+    <label>Email<input name="email" type="email" autocomplete="username" required></label>
+    <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+    <button class="btn primary">Sign in</button>
+  </form>
+
+  <form id="mfa" hidden>
+    <div id="enroll" hidden>
+      <p>Set up two-factor login. In an authenticator app (such as Google Authenticator), add this setup key:</p>
+      <code id="secret"></code>
+      <p><a id="otp-link">Open in authenticator app</a></p>
+      <img id="qr" alt="QR code to scan from another device" width="180" height="180">
+    </div>
+    <label>6-digit code<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label>
+    <button class="btn primary">Verify</button>
+    <button class="btn" type="button" data-signout>Cancel</button>
+  </form>
+</main>
+
+<div id="app" hidden>
+  <header>
+    <strong>Cutline Admin</strong>
+    <button class="btn" type="button" data-signout>Sign out</button>
+    <nav id="tabs"></nav>
+  </header>
+  <main id="view"></main>
+</div>
+
+<dialog id="dlg"></dialog>
+<div id="toast" role="status"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.121.0/dist/umd/supabase.js" integrity="sha384-8iyj9fdzaHyaEbnrpV+/XO7DfQDpyCLUCXjvf8ZUSCdo2V6Tl2aFEkgp+PKsaN+p" crossorigin="anonymous"></script>
+<script src="admin.js"></script>
+</body>
+</html>

@@ -1,0 +1,343 @@
+'use strict';
+/* Sirf PUBLISHABLE key. Secret / service_role key yahan KABHI na daalein.
+   Data ki suraksha database ke Row Level Security rules karte hain. */
+const CONFIG = {
+  url: 'https://aqhrhplsisrcjznhzsin.supabase.co',
+  publishableKey: 'sb_publishable__l7K2sRpSNDr5evXNbgY3A_rAKKZf1x'
+};
+const IDLE_MINUTES = 30;
+
+const $ = s => document.querySelector(s);
+/* Saara data textContent se dikhta hai, kabhi innerHTML se nahi (XSS se bachav) */
+function h(tag, props = {}, ...kids){
+  const el = Object.assign(document.createElement(tag), props);
+  el.append(...kids.filter(k => k !== null && k !== undefined && k !== false));
+  return el;
+}
+const money = n => '₹' + Number(n || 0).toLocaleString('en-IN');
+const nice = v => String(v || '').replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
+const day = v => v ? new Date(v).toLocaleDateString('en-IN', {day:'numeric', month:'short', year:'numeric'}) : '';
+const today = () => new Date().toLocaleDateString('en-CA');
+let toastTimer;
+const toastBox = document.getElementById('toast');
+function toast(text){
+  // A modal dialog sits above the page, so show the message inside it when open
+  ($('#dlg').open ? $('#dlg') : document.body).append(toastBox);
+  toastBox.textContent = text;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastBox.textContent = '', 5000);
+}
+
+if (!CONFIG.publishableKey.startsWith('sb_publishable_') || !window.supabase) {
+  $('#auth-msg').textContent = 'Could not start. Check your internet and the publishable key in admin.js.';
+  throw new Error('config');
+}
+const db = window.supabase.createClient(CONFIG.url, CONFIG.publishableKey, {
+  auth:{ storage:sessionStorage, detectSessionInUrl:false }   // closing the tab signs you out
+});
+
+/* ===== Sign in and 2FA ===== */
+let factorId = null;
+function authScreen(which, text = '', isError = false){
+  $('#app').hidden = true; $('#auth').hidden = false;
+  $('#login').hidden = which !== 'login';
+  $('#mfa').hidden = which !== 'mfa';
+  $('#auth-msg').textContent = text;
+  $('#auth-msg').classList.toggle('error', isError);
+}
+const must = ({ data, error }) => { if (error) throw error; return data; };
+
+async function route(){
+  const { session } = must(await db.auth.getSession());
+  if (!session) return authScreen('login');
+  const level = must(await db.auth.mfa.getAuthenticatorAssuranceLevel());
+  if (level.currentLevel !== 'aal2') return startMfa();
+  // Only an admin can read the settings row. Everyone else gets nothing.
+  const rows = must(await db.from('settings').select('id'));
+  if (!rows.length) {
+    await db.auth.signOut();
+    return authScreen('login', 'This account does not have admin access.', true);
+  }
+  $('#auth').hidden = true; $('#app').hidden = false;
+  show(current);
+}
+async function startMfa(){
+  const factors = must(await db.auth.mfa.listFactors());
+  const verified = factors.totp.find(f => f.status === 'verified');
+  authScreen('mfa', verified ? 'Enter the code from your authenticator app.' : '');
+  $('#enroll').hidden = !!verified;
+  if (verified) { factorId = verified.id; return; }
+  for (const f of factors.all.filter(f => f.status !== 'verified')) await db.auth.mfa.unenroll({ factorId:f.id });
+  const made = must(await db.auth.mfa.enroll({ factorType:'totp', friendlyName:'Admin ' + Date.now() }));
+  factorId = made.id;
+  $('#secret').textContent = made.totp.secret;
+  $('#otp-link').href = made.totp.uri;
+  $('#qr').src = made.totp.qr_code;
+}
+async function submit(form, task){
+  const btn = form.querySelector('button:not([type="button"])');
+  btn.disabled = true;
+  try { await task(new FormData(form)); }
+  catch (err) { authScreen(form.id, err.message || 'Something went wrong. Try again.', true); }
+  finally { btn.disabled = false; }
+}
+$('#login').addEventListener('submit', e => {
+  e.preventDefault();
+  submit(e.target, async f => {
+    must(await db.auth.signInWithPassword({ email:f.get('email').trim(), password:f.get('password') }));
+    e.target.reset();
+    await route();
+  });
+});
+$('#mfa').addEventListener('submit', e => {
+  e.preventDefault();
+  submit(e.target, async f => {
+    must(await db.auth.mfa.challengeAndVerify({ factorId, code:f.get('code').trim() }));
+    e.target.reset();
+    $('#secret').textContent = ''; $('#qr').removeAttribute('src'); $('#otp-link').removeAttribute('href');
+    await route();
+  });
+});
+async function signOut(){
+  await db.auth.signOut({ scope:'local' });
+  location.reload();            // clears all private data from the page
+}
+document.querySelectorAll('[data-signout]').forEach(b => b.addEventListener('click', signOut));
+
+let lastActive = Date.now();
+['pointerdown','keydown','scroll'].forEach(ev => addEventListener(ev, () => lastActive = Date.now(), { passive:true }));
+setInterval(() => { if (!$('#app').hidden && Date.now() - lastActive > IDLE_MINUTES * 60000) signOut(); }, 30000);
+
+/* ===== Data ===== */
+async function all(table){
+  const out = [];
+  for (let from = 0; ; from += 1000) {
+    const rows = must(await db.from(table).select('*').order('created_at', { ascending:false }).order('id').range(from, from + 999));
+    out.push(...rows);
+    if (rows.length < 1000) return out;
+  }
+}
+function explain(err){
+  if (err.code === '23505') return 'This already exists (same email, or already created from this inquiry).';
+  if (err.code === '23503') return 'This project has payments, so it cannot be deleted. Mark it cancelled instead.';
+  if (err.code === '23514') return 'Some values were not accepted. Check lengths, amounts and that links start with https://';
+  return err.message || 'Something went wrong.';
+}
+
+/* ===== Form fields: [name, label, type, options, required] ===== */
+const PACKAGES = [['', 'No package'], 'basic', 'advanced', 'premium'];
+const SCHEMA = {
+  editors: { one:'editor', statuses:['applied','assessment','approved','paused'], fields:[
+    ['name','Name','text',null,true], ['email','Email','email',null,true], ['status','Status','select',['applied','assessment','approved','paused']],
+    ['software','Software','text'], ['skills','Skills','text'], ['portfolio_url','Portfolio link (https://)','url'],
+    ['rate','Rate per video (₹)','number'], ['notes','Notes','textarea']] },
+  projects: { one:'project', statuses:['pending','in_progress','review','completed','cancelled'], fields:[
+    ['title','Title','text',null,true], ['client_name','Client name','text'], ['client_email','Client email','email'],
+    ['status','Status','select',['pending','in_progress','review','completed','cancelled']], ['package','Package','select',PACKAGES],
+    ['price','Price (₹)','number'], ['deadline','Deadline','date'], ['editor_id','Editor','select','editors'],
+    ['revisions_used','Revisions used','number'], ['notes','Notes','textarea']] },
+  payments: { one:'payment', statuses:['pending','paid','cancelled'], fields:[
+    ['project_id','Project','select','projects',true], ['direction','Type','select',[['client_in','Received from client'],['editor_out','Paid to editor']]],
+    ['amount','Amount (₹)','number',null,true], ['status','Status','select',['pending','paid','cancelled']],
+    ['method','Method (UPI, bank transfer…)','text'], ['reference','Reference (never a card or account number)','text'],
+    ['paid_on','Paid on','date'], ['notes','Notes','textarea']] }
+};
+
+function input([name, label, type, options, required], value, lookups){
+  let el;
+  if (type === 'select') {
+    const list = typeof options === 'string'
+      ? [['', required ? 'Choose…' : 'None'], ...lookups[options].map(r => [r.id, r.name || r.title])]
+      : options.map(o => Array.isArray(o) ? o : [o, nice(o)]);
+    el = h('select', { name }, ...list.map(([v, t]) => h('option', { value:v }, t)));
+    el.value = value ?? list[0][0];
+  } else if (type === 'textarea') el = h('textarea', { name, value:value ?? '' });
+  else {
+    el = h('input', { name, type, value:value ?? (name === 'revisions_used' ? 0 : '') });
+    if (type === 'number') { el.min = name === 'amount' ? '0.01' : '0'; el.step = name === 'revisions_used' ? '1' : '0.01'; el.inputMode = 'decimal'; }
+  }
+  el.required = !!required;
+  return h('label', {}, label, el);
+}
+function values(form, fields){
+  const data = new FormData(form), out = {};
+  for (const [name, , type] of fields) {
+    let v = String(data.get(name) ?? '').trim();
+    if (type === 'number') v = v === '' ? (name === 'revisions_used' ? 0 : null) : Number(v);
+    else if (v === '' && ['date','package','editor_id','project_id'].includes(name)) v = null;
+    out[name] = v;
+  }
+  return out;
+}
+
+/* ===== Dialog ===== */
+const dlg = $('#dlg');
+function openDialog(title, fields, { onSave, onDelete, before = [], extra = [] }){
+  const save = h('button', { className:'btn primary' }, 'Save');
+  const form = h('form', {}, h('h2', {}, title), ...before, ...fields, h('div', { className:'actions' },
+    save,
+    h('button', { className:'btn', type:'button', onclick:() => dlg.close() }, 'Close'),
+    ...extra,
+    onDelete && h('button', { className:'btn danger', type:'button', onclick:async () => {
+      if (!confirm('Delete this permanently?')) return;
+      try { await onDelete(); dlg.close(); toast('Deleted'); show(current); } catch (err) { toast(explain(err)); }
+    } }, 'Delete')));
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    save.disabled = true;
+    try { await onSave(form); dlg.close(); toast('Saved'); show(current); }
+    catch (err) { toast(explain(err)); }
+    finally { save.disabled = false; }
+  });
+  dlg.replaceChildren(form);
+  if (!dlg.open) dlg.showModal();
+}
+async function edit(table, row = {}, afterInsert){
+  try {
+    const s = SCHEMA[table], lookups = {};
+    for (const f of s.fields) if (typeof f[3] === 'string') lookups[f[3]] = await all(f[3]);
+    openDialog((row.id ? 'Edit ' : 'New ') + s.one, s.fields.map(f => input(f, row[f[0]], lookups)), {
+      onSave:async form => {
+        const data = values(form, s.fields);
+        if (table === 'payments' && data.status === 'paid' && !data.paid_on) data.paid_on = today();
+        if (row.id) {
+          const done = must(await db.from(table).update(data).eq('id', row.id).select('id'));
+          if (!done.length) throw new Error('Not saved. Sign in again.');
+        } else {
+          for (const k of ['source_inquiry_id','inquiry_id']) if (row[k]) data[k] = row[k];
+          must(await db.from(table).insert(data));
+          if (afterInsert) await afterInsert();
+        }
+      },
+      onDelete:row.id ? async () => must(await db.from(table).delete().eq('id', row.id)) : null
+    });
+  } catch (err) { toast(explain(err)); }
+}
+
+function openInquiry(q){
+  const status = input(['status','Status','select',['new','contacted','quoted','converted','closed']], q.status);
+  const notes = input(['admin_notes','Private notes','textarea'], q.admin_notes);
+  notes.querySelector('textarea').maxLength = 5000;
+  const make = q.inquiry_type === 'editor'
+    ? ['Make editor profile', () => edit('editors', { name:q.name, email:q.email, source_inquiry_id:q.id }, () => setInquiry(q.id, { status:'converted' }))]
+    : ['Make project', () => edit('projects', { title:`${q.name}: ${nice(q.package || 'video')} project`.slice(0, 150), client_name:q.name, client_email:q.email, package:q.package, inquiry_id:q.id }, () => setInquiry(q.id, { status:'converted' }))];
+  openDialog(q.name, [status, notes], {
+    before:[
+      h('p', { className:'muted' }, `${nice(q.inquiry_type)} · ${q.package ? nice(q.package) : 'No package'} · ${new Date(q.created_at).toLocaleString('en-IN')}`),
+      h('p', {}, h('a', { href:'mailto:' + encodeURIComponent(q.email).replace('%40', '@') }, q.email)),
+      h('div', { className:'detail' }, q.message)],
+    extra:[h('button', { className:'btn', type:'button', onclick:make[1] }, make[0])],
+    onSave:form => setInquiry(q.id, values(form, [['status'], ['admin_notes']]))
+  });
+}
+async function setInquiry(id, data){
+  const done = must(await db.from('inquiries').update(data).eq('id', id).select('id'));
+  if (!done.length) throw new Error('Not saved. Sign in again.');
+}
+
+/* ===== Views ===== */
+const row = (title, sub, badge, onclick) => h('button', { type:'button', className:'row', onclick },
+  h('b', {}, title), h('span', { className:'muted' }, sub), h('br'), h('span', { className:'badge' }, nice(badge)));
+
+function listView(title, items, { statuses, types, text, render, add }){
+  const search = h('input', { type:'search', placeholder:'Search', ariaLabel:'Search' });
+  const picker = (label, list) => h('select', { ariaLabel:label }, h('option', { value:'' }, label), ...list.map(v => h('option', { value:v }, nice(v))));
+  const status = picker('All statuses', statuses), type = types && picker('All types', types);
+  const box = h('div');
+  const draw = () => {
+    const q = search.value.toLowerCase();
+    const found = items.filter(i => (!status.value || i.status === status.value) && (!type?.value || i.inquiry_type === type.value) && text(i).toLowerCase().includes(q));
+    box.replaceChildren(...found.slice(0, 200).map(render),
+      h('p', { className:'muted' }, found.length ? `${found.length} found${found.length > 200 ? ', showing the latest 200. Search to narrow.' : ''}` : 'Nothing here yet.'));
+  };
+  [search, status, type].forEach(el => el?.addEventListener('input', draw));
+  draw();
+  return [h('h2', {}, title), h('div', { className:'tools' }, search, status, type, add && h('button', { type:'button', className:'btn primary', onclick:add }, 'Add new')), box];
+}
+
+const VIEWS = {
+  async overview(){
+    const [inq, eds, pros, pays] = await Promise.all(['inquiries','editors','projects','payments'].map(all));
+    const sum = (dir, st) => pays.filter(p => p.direction === dir && p.status === st).reduce((t, p) => t + Math.round(p.amount * 100), 0) / 100;
+    const active = pros.filter(p => ['pending','in_progress','review'].includes(p.status));
+    const stat = (value, label) => h('div', { className:'stat' }, h('b', {}, String(value)), h('span', {}, label));
+    return [h('h2', {}, 'Overview'), h('div', { className:'stats' },
+      stat(inq.filter(i => i.status === 'new').length, 'New inquiries'),
+      stat(active.length, 'Active projects'),
+      stat(active.filter(p => p.deadline && p.deadline < today()).length, 'Overdue'),
+      stat(eds.filter(e => e.status === 'approved').length, 'Approved editors'),
+      stat(money(sum('client_in','paid')), 'Received from clients'),
+      stat(money(sum('client_in','pending')), 'Pending from clients'),
+      stat(money(sum('editor_out','paid')), 'Paid to editors'),
+      stat(money(sum('client_in','paid') - sum('editor_out','paid')), 'Net so far')),
+      h('h3', {}, 'Recent inquiries'),
+      ...inq.slice(0, 5).map(q => row(q.name, `${nice(q.inquiry_type)} · ${day(q.created_at)}`, q.status, () => openInquiry(q)))];
+  },
+  async inquiries(){
+    return listView('Inquiries', await all('inquiries'), { statuses:['new','contacted','quoted','converted','closed'], types:['project','editor','other'],
+      text:q => `${q.name} ${q.email} ${q.message}`,
+      render:q => row(q.name, `${q.email} · ${nice(q.inquiry_type)} · ${day(q.created_at)}`, q.status, () => openInquiry(q)) });
+  },
+  async editors(){
+    return listView('Editors', await all('editors'), { statuses:SCHEMA.editors.statuses, add:() => edit('editors'),
+      text:e => `${e.name} ${e.email} ${e.skills} ${e.software}`,
+      render:e => row(e.name, [e.email, e.skills].filter(Boolean).join(' · '), e.status, () => edit('editors', e)) });
+  },
+  async projects(){
+    const [pros, eds] = await Promise.all([all('projects'), all('editors')]);
+    const names = new Map(eds.map(e => [e.id, e.name]));
+    return listView('Projects', pros, { statuses:SCHEMA.projects.statuses, add:() => edit('projects'),
+      text:p => `${p.title} ${p.client_name} ${names.get(p.editor_id) || ''}`,
+      render:p => row(p.title, [names.get(p.editor_id) || 'No editor', p.deadline && 'Due ' + day(p.deadline), p.price != null && money(p.price)].filter(Boolean).join(' · '), p.status, () => edit('projects', p)) });
+  },
+  async payments(){
+    const [pays, pros] = await Promise.all([all('payments'), all('projects')]);
+    const names = new Map(pros.map(p => [p.id, p.title]));
+    const label = p => p.direction === 'client_in' ? 'From client' : 'To editor';
+    return listView('Payments', pays, { statuses:SCHEMA.payments.statuses, add:() => edit('payments'),
+      text:p => `${names.get(p.project_id)} ${p.reference} ${p.method}`,
+      render:p => row(`${money(p.amount)} · ${label(p)}`, [names.get(p.project_id), day(p.paid_on || p.created_at)].join(' · '), p.status, () => edit('payments', p)) });
+  },
+  async settings(){
+    const s = must(await db.from('settings').select('*').eq('id', 1).single());
+    const fields = [['business_name','Business name','text'], ['email','Contact email','email'], ['phone','Phone / WhatsApp','text'], ['hours','Working hours','text'], ['location','Location','text']];
+    const card = (title, button, inputs, task, ...more) => {
+      const form = h('form', { className:'card' }, h('h3', {}, title), ...inputs, h('button', { className:'btn primary' }, button), ...more);
+      form.addEventListener('submit', async e => {
+        e.preventDefault();
+        try { await task(form); } catch (err) { toast(explain(err)); }
+      });
+      return form;
+    };
+    return [h('h2', {}, 'Settings'),
+      card('Business details', 'Save', [h('p', { className:'muted' }, 'For your records. This does not change the public website yet.'), ...fields.map(f => input(f, s[f[0]]))],
+        async form => { must(await db.from('settings').update(values(form, fields)).eq('id', 1)); toast('Saved'); }),
+      card('Change password', 'Update password', [h('label', {}, 'New password (12+ characters)', h('input', { name:'password', type:'password', autocomplete:'new-password', minLength:12, required:true }))],
+        async form => { must(await db.auth.updateUser({ password:new FormData(form).get('password') })); form.reset(); toast('Password changed'); }),
+      card('Two-factor login', 'Move to a new authenticator', [h('p', { className:'muted' }, 'Two-factor login is on. Use this only when changing phone or app. You will sign in again and add a new key.')],
+        async () => {
+          if (!confirm('Remove the current authenticator and sign out?')) return;
+          const f = must(await db.auth.mfa.listFactors());
+          for (const x of f.totp) must(await db.auth.mfa.unenroll({ factorId:x.id }));
+          await signOut();
+        })];
+  }
+};
+
+let current = 'overview', turn = 0;
+const view = $('#view');
+$('#tabs').append(...Object.keys(VIEWS).map(k => h('button', { type:'button', onclick:() => show(k) }, nice(k))));
+async function show(name){
+  current = name;
+  const mine = ++turn;
+  [...$('#tabs').children].forEach(b => b.setAttribute('aria-current', b.textContent === nice(name) ? 'page' : 'false'));
+  view.replaceChildren(h('p', { className:'muted' }, 'Loading…'));
+  try {
+    const nodes = await VIEWS[name]();
+    if (mine === turn) view.replaceChildren(...nodes);
+  } catch (err) {
+    if (mine === turn) view.replaceChildren(h('p', { className:'msg error' }, explain(err)), h('button', { type:'button', className:'btn', onclick:() => show(name) }, 'Try again'));
+  }
+}
+
+route().catch(err => authScreen('login', err.message, true));

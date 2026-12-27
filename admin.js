@@ -129,8 +129,8 @@ function explain(err){
 /* ===== Form fields: [name, label, type, options, required] ===== */
 const PACKAGES = [['', 'No package'], 'basic', 'advanced', 'premium'];
 const SCHEMA = {
-  editors: { one:'editor', statuses:['applied','assessment','approved','paused'], fields:[
-    ['name','Name','text',null,true], ['email','Email','email',null,true], ['status','Status','select',['applied','assessment','approved','paused']],
+  editors: { one:'editor', statuses:['applied','assessment','approved','paused','rejected'], fields:[
+    ['name','Name','text',null,true], ['email','Email','email',null,true], ['status','Status','select',['applied','assessment','approved','paused','rejected']],
     ['software','Software','text'], ['skills','Skills','text'], ['portfolio_url','Portfolio link (https://)','url'],
     ['rate','Rate per video (₹)','number'], ['notes','Notes','textarea']] },
   projects: { one:'project', statuses:['pending','in_progress','review','completed','cancelled'], fields:[
@@ -199,6 +199,7 @@ async function edit(table, row = {}, afterInsert){
     const s = SCHEMA[table], lookups = {};
     for (const f of s.fields) if (typeof f[3] === 'string') lookups[f[3]] = await all(f[3]);
     openDialog((row.id ? 'Edit ' : 'New ') + s.one, s.fields.map(f => input(f, row[f[0]], lookups)), {
+      ...(table === 'editors' && row.id ? { before:applicationDetails(row), extra:reviewButtons(row) } : {}),
       onSave:async form => {
         const data = values(form, s.fields);
         if (table === 'payments' && data.status === 'paid' && !data.paid_on) data.paid_on = today();
@@ -214,6 +215,37 @@ async function edit(table, row = {}, afterInsert){
       onDelete:row.id ? async () => must(await db.from(table).delete().eq('id', row.id)) : null
     });
   } catch (err) { toast(explain(err)); }
+}
+
+/* ===== Editor applications ===== */
+function applicationDetails(e){
+  const link = /^https:\/\//.test(e.portfolio_url || '') &&
+    h('p', {}, h('a', { href:e.portfolio_url, target:'_blank', rel:'noopener noreferrer' }, 'Open portfolio'));
+  return [
+    h('p', { className:'muted' }, `${nice(e.status)} · Added ${day(e.created_at)}${e.reviewed_at ? ' · Reviewed ' + day(e.reviewed_at) : ''}`),
+    e.experience && h('p', {}, 'Experience: ' + e.experience),
+    link,
+    e.intro && h('div', { className:'detail' }, e.intro)
+  ].filter(Boolean);
+}
+function reviewButtons(e){
+  const make = (label, status, className) => {
+    const b = h('button', { type:'button', className }, label);
+    b.addEventListener('click', async () => {
+      if (!confirm(`${label} ${e.name}?`)) return;
+      b.disabled = true;
+      try {
+        const done = must(await db.from('editors').update({ status, reviewed_at:new Date().toISOString() }).eq('id', e.id).select('id'));
+        if (!done.length) throw new Error('Not saved. Sign in again.');
+        dlg.close(); toast(nice(status)); show(current);
+      } catch (err) { toast(explain(err)); b.disabled = false; }
+    });
+    return b;
+  };
+  return [
+    e.status !== 'approved' && make('Approve', 'approved', 'btn primary'),
+    e.status !== 'rejected' && make('Reject', 'rejected', 'btn danger')
+  ].filter(Boolean);
 }
 
 function openInquiry(q){
@@ -282,8 +314,8 @@ const VIEWS = {
   },
   async editors(){
     return listView('Editors', await all('editors'), { statuses:SCHEMA.editors.statuses, add:() => edit('editors'),
-      text:e => `${e.name} ${e.email} ${e.skills} ${e.software}`,
-      render:e => row(e.name, [e.email, e.skills].filter(Boolean).join(' · '), e.status, () => edit('editors', e)) });
+      text:e => `${e.name} ${e.email} ${e.skills} ${e.software} ${e.experience}`,
+      render:e => row(e.name, [e.email, e.software, e.skills].filter(Boolean).join(' · '), e.status, () => edit('editors', e)) });
   },
   async projects(){
     const [pros, eds] = await Promise.all([all('projects'), all('editors')]);

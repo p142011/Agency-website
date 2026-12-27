@@ -2,8 +2,9 @@
 /* Sirf PUBLISHABLE key. Secret / service_role key yahan KABHI na daalein.
    Data ki suraksha database ke Row Level Security rules karte hain. */
 const CONFIG = {
-  url: 'https://aqhrhplsisrcjznhzsin.supabase.co',
-  publishableKey: 'sb_publishable__l7K2sRpSNDr5evXNbgY3A_rAKKZf1x'
+    url: 'https://yrwifdhryamsmnhthxts.supabase.co',
+  publishableKey: 'sb_publishable_V6aLvOoLtdCxg2K1PIoo0Q_h09iTiV-'
+  
 };
 const IDLE_MINUTES = 30;
 

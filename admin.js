@@ -53,7 +53,15 @@ async function route(){
   const { session } = must(await db.auth.getSession());
   if (!session) return authScreen('login');
   const level = must(await db.auth.mfa.getAuthenticatorAssuranceLevel());
-  if (level.currentLevel !== 'aal2') return startMfa();
+  if (level.currentLevel !== 'aal2') {
+    // Editor account ko admin 2FA setup tak na le jaayein
+    const { data:isEditor } = await db.rpc('is_editor_account');
+    if (isEditor) {
+      await db.auth.signOut({ scope:'local' });
+      return authScreen('login', 'This account does not have admin access.', true);
+    }
+    return startMfa();
+  }
   // Only an admin can read the settings row. Everyone else gets nothing.
   const rows = must(await db.from('settings').select('id'));
   if (!rows.length) {
@@ -222,7 +230,7 @@ function applicationDetails(e){
   const link = /^https:\/\//.test(e.portfolio_url || '') &&
     h('p', {}, h('a', { href:e.portfolio_url, target:'_blank', rel:'noopener noreferrer' }, 'Open portfolio'));
   return [
-    h('p', { className:'muted' }, `${nice(e.status)} · Added ${day(e.created_at)}${e.reviewed_at ? ' · Reviewed ' + day(e.reviewed_at) : ''}`),
+    h('p', { className:'muted' }, `${nice(e.status)} · Added ${day(e.created_at)}${e.reviewed_at ? ' · Reviewed ' + day(e.reviewed_at) : ''}${e.invited_at ? ' · Invited ' + day(e.invited_at) : ''}`),
     e.experience && h('p', {}, 'Experience: ' + e.experience),
     link,
     e.intro && h('div', { className:'detail' }, e.intro)
@@ -242,7 +250,21 @@ function reviewButtons(e){
     });
     return b;
   };
+  const invite = h('button', { type:'button', className:'btn primary' }, e.user_id ? 'Send password email' : 'Send invite');
+  invite.addEventListener('click', async () => {
+    if (!confirm(`Email ${e.email}?`)) return;
+    invite.disabled = true;
+    try {
+      const { error } = await db.functions.invoke('swift-worker', { body:{ editor_id:e.id } });
+      if (error) {
+        const info = await error.context?.json?.().catch(() => null);
+        throw new Error(info?.error || info?.message || error.message);
+      }
+      dlg.close(); toast('Email sent'); show(current);
+    } catch (err) { toast(explain(err)); invite.disabled = false; }
+  });
   return [
+    e.status === 'approved' && invite,
     e.status !== 'approved' && make('Approve', 'approved', 'btn primary'),
     e.status !== 'rejected' && make('Reject', 'rejected', 'btn danger')
   ].filter(Boolean);

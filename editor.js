@@ -19,7 +19,7 @@ function say(text, isError){
 const must = ({ data, error }) => { if (error) throw error; return data; };
 const db = window.supabase.createClient(CONFIG.url, CONFIG.publishableKey, {
   // Alag naam, taaki admin ka login aur editor ka login aapas mein na mile
-  auth:{ storage:sessionStorage, storageKey:'cutline-editor', detectSessionInUrl:false }
+  auth:{ storage:localStorage, storageKey:'cutline-editor', detectSessionInUrl:false }   // sign out tak login rehta hai
 });
 
 /* ===== Login page ===== */
@@ -44,13 +44,15 @@ function loginPage(){
   // Button dabane par hi link use hota hai, taaki email scanner ise pehle kharab na kare
   on('confirm', async () => {
     const { error } = await db.auth.verifyOtp({ token_hash, type });
-    if (error) { show('login'); throw new Error('This link has expired or was already used. Use "Forgot password" to get a new one.'); }
+    if (error) { show('login'); throw new Error('This link has expired or was already used. Tap "Forgot password" and open only the newest email.'); }
     history.replaceState(null, '', location.pathname);
     show('password');
   });
   on('password', async f => {
     if (f.password.value !== f.again.value) throw new Error('The two passwords do not match.');
-    must(await db.auth.updateUser({ password:f.password.value }));
+    const { error } = await db.auth.updateUser({ password:f.password.value });
+    // Wahi purana password dobara daala ho to bhi theek hai
+    if (error && error.code !== 'same_password') throw error;
     location.replace('editor.html');
   });
   $('#forgot').addEventListener('click', async () => {
@@ -58,6 +60,18 @@ function loginPage(){
     if (!email) return say('Write your email first, then tap Forgot password.', true);
     const { error } = await db.auth.resetPasswordForEmail(email);
     say(error ? error.message : 'If this email has an editor account, a password link has been sent.', !!error);
+  });
+
+  // Phone par galat type ya autofill pakadne ke liye
+  ['login','password'].forEach(id => {
+    const form = $('#' + id);
+    const eye = h('button', { type:'button', className:'btn' }, 'Show password');
+    eye.addEventListener('click', () => {
+      const hide = eye.textContent === 'Hide password';
+      form.querySelectorAll('input[name="password"], input[name="again"]').forEach(i => i.type = hide ? 'password' : 'text');
+      eye.textContent = hide ? 'Show password' : 'Hide password';
+    });
+    form.append(eye);
   });
 
   if (token_hash && ['invite','recovery'].includes(type)) return show('confirm');

@@ -141,11 +141,11 @@ const SCHEMA = {
     ['name','Name','text',null,true], ['email','Email','email',null,true], ['status','Status','select',['applied','assessment','approved','paused','rejected']],
     ['software','Software','text'], ['skills','Skills','text'], ['portfolio_url','Portfolio link (https://)','url'],
     ['rate','Rate per video (₹)','number'], ['notes','Notes','textarea']] },
-  projects: { one:'project', statuses:['pending','in_progress','review','completed','cancelled'], fields:[
+  projects: { one:'project', statuses:['pending','in_progress','review','revision','completed','cancelled'], fields:[
     ['title','Title','text',null,true], ['client_name','Client name','text'], ['client_email','Client email','email'],
-    ['status','Status','select',['pending','in_progress','review','completed','cancelled']], ['package','Package','select',PACKAGES],
+    ['status','Status','select',['pending','in_progress','review','revision','completed','cancelled']], ['priority','Priority','select',[['normal','Normal'],['low','Low'],['high','High'],['urgent','Urgent']]], ['package','Package','select',PACKAGES],
     ['price','Price (₹)','number'], ['deadline','Deadline','date'], ['editor_id','Editor','select','editors'],
-    ['revisions_used','Revisions used','number'], ['notes','Notes','textarea']] },
+    ['revisions_used','Revisions used','number'], ['editor_brief','Brief for editor (client ka naam, email ya phone na likhein)','textarea'], ['notes','Private notes (only admin)','textarea']] },
   payments: { one:'payment', statuses:['pending','paid','cancelled'], fields:[
     ['project_id','Project','select','projects',true], ['direction','Type','select',[['client_in','Received from client'],['editor_out','Paid to editor']]],
     ['amount','Amount (₹)','number',null,true], ['status','Status','select',['pending','paid','cancelled']],
@@ -174,7 +174,7 @@ function values(form, fields){
   for (const [name, , type] of fields) {
     let v = String(data.get(name) ?? '').trim();
     if (type === 'number') v = v === '' ? (name === 'revisions_used' ? 0 : null) : Number(v);
-    else if (v === '' && ['date','package','editor_id','project_id'].includes(name)) v = null;
+    else if (v === '' && (type === 'date' || ['package','editor_id','project_id'].includes(name))) v = null;
     out[name] = v;
   }
   return out;
@@ -206,12 +206,26 @@ async function edit(table, row = {}, afterInsert){
   try {
     const s = SCHEMA[table], lookups = {};
     for (const f of s.fields) if (typeof f[3] === 'string') lookups[f[3]] = await all(f[3]);
+    let review = [];
+    if (table === 'projects') {
+      // Sirf approved editors; jo pehle se assigned hai woh dikhta rahe
+      lookups.editors = lookups.editors.filter(e => e.status === 'approved' || e.id === row.editor_id);
+      if (row.id) {
+        row = must(await db.from('projects').select('*').eq('id', row.id).single());
+        review = await projectPanel(row);
+      }
+    }
+    let initial = null;
     openDialog((row.id ? 'Edit ' : 'New ') + s.one, s.fields.map(f => input(f, row[f[0]], lookups)), {
-      ...(table === 'editors' && row.id ? { before:applicationDetails(row), extra:reviewButtons(row) } : {}),
+      before:table === 'editors' && row.id ? applicationDetails(row) : review,
+      extra:table === 'editors' && row.id ? reviewButtons(row) : [],
       onSave:async form => {
         const data = values(form, s.fields);
         if (table === 'payments' && data.status === 'paid' && !data.paid_on) data.paid_on = today();
         if (row.id) {
+          // Sirf badli hui values bhejte hain, taaki editor ka naya update mit na jaaye
+          if (table === 'projects') for (const k of Object.keys(data)) if (data[k] === initial[k]) delete data[k];
+          if (!Object.keys(data).length) return;
           const done = must(await db.from(table).update(data).eq('id', row.id).select('id'));
           if (!done.length) throw new Error('Not saved. Sign in again.');
         } else {
@@ -222,7 +236,56 @@ async function edit(table, row = {}, afterInsert){
       },
       onDelete:row.id ? async () => must(await db.from(table).delete().eq('id', row.id)) : null
     });
+    initial = values(dlg.querySelector('form'), s.fields);
   } catch (err) { toast(explain(err)); }
+}
+
+/* ===== Project review and history ===== */
+async function projectPanel(p){
+  const [subs, hist, eds] = await Promise.all([
+    db.from('project_submissions').select('*').eq('project_id', p.id).order('submitted_at', { ascending:false }).then(must),
+    db.from('project_history').select('*').eq('project_id', p.id).order('id', { ascending:false }).limit(100).then(must),
+    all('editors')
+  ]);
+  const names = new Map(eds.map(e => [e.id, e.name]));
+  const when = v => new Date(v).toLocaleString('en-IN', { dateStyle:'medium', timeStyle:'short' });
+  const link = url => /^https:\/\//.test(url) ? h('a', { href:url, target:'_blank', rel:'noopener noreferrer' }, 'Open submitted work') : h('span', {}, url);
+
+  const submission = s => {
+    const box = h('div', { className:'detail' },
+      h('b', {}, `${names.get(s.editor_id) || 'Editor'} · ${nice(s.state)}`), h('br'),
+      h('span', { className:'muted' }, when(s.submitted_at)), h('br'), link(s.link),
+      s.note && h('p', {}, 'Editor note: ' + s.note),
+      s.feedback && h('p', {}, 'Your feedback: ' + s.feedback));
+    if (s.state !== 'pending' || p.status !== 'review') return box;
+    const feedback = h('textarea', { maxLength:3000 });
+    const decide = (label, decision, className) => {
+      const b = h('button', { type:'button', className }, label);
+      b.addEventListener('click', async () => {
+        const text = feedback.value.trim();
+        if (decision === 'revision' && text.length < 5) return toast('Write what needs to change.');
+        if (!confirm(label + '?')) return;
+        b.disabled = true;
+        try {
+          must(await db.rpc('admin_review_submission', { p_submission:s.id, p_decision:decision, p_feedback:text }));
+          dlg.close(); toast(decision === 'approved' ? 'Work approved' : 'Revision requested'); show(current);
+        } catch (err) { toast(explain(err)); b.disabled = false; }
+      });
+      return b;
+    };
+    box.append(h('label', {}, 'Feedback (required for revision; the editor sees this)', feedback),
+      h('div', { className:'actions' }, decide('Approve work', 'approved', 'btn primary'), decide('Request revision', 'revision', 'btn danger')));
+    return box;
+  };
+
+  return [
+    h('p', { className:'muted' }, `${nice(p.status)} · ${nice(p.priority)} priority · Progress ${p.progress}%`),
+    subs.length && h('h3', {}, 'Submissions'),
+    ...subs.map(submission),
+    hist.length && h('details', { className:'detail' }, h('summary', {}, 'Status history'),
+      ...hist.map(x => h('p', { className:'muted' },
+        `${when(x.created_at)} · ${x.from_status ? nice(x.from_status) + ' → ' : ''}${nice(x.to_status)} · ${x.progress}% · ${names.get(x.editor_id) || 'No editor'} · by ${x.actor}`)))
+  ].filter(Boolean);
 }
 
 /* ===== Editor applications ===== */
@@ -271,18 +334,25 @@ function reviewButtons(e){
 }
 
 function openInquiry(q){
-  const status = input(['status','Status','select',['new','contacted','quoted','converted','closed']], q.status);
+  const status = input(['status','Status','select',['new','contacted','quoted','approved','converted','closed']], q.status);
   const notes = input(['admin_notes','Private notes','textarea'], q.admin_notes);
   notes.querySelector('textarea').maxLength = 5000;
   const make = q.inquiry_type === 'editor'
     ? ['Make editor profile', () => edit('editors', { name:q.name, email:q.email, source_inquiry_id:q.id }, () => setInquiry(q.id, { status:'converted' }))]
-    : ['Make project', () => edit('projects', { title:`${q.name}: ${nice(q.package || 'video')} project`.slice(0, 150), client_name:q.name, client_email:q.email, package:q.package, inquiry_id:q.id }, () => setInquiry(q.id, { status:'converted' }))];
+    // Title editor ko dikhta hai, isliye usme client ka naam nahi
+    : q.status === 'approved'
+      ? ['Make project', () => edit('projects', { title:`${nice(q.package || 'video')} project · ${day(q.created_at)}`, client_name:q.name, client_email:q.email, package:q.package, inquiry_id:q.id }, () => setInquiry(q.id, { status:'converted' }))]
+      : q.status !== 'converted' && ['Approve inquiry', async () => {
+        if (!confirm('Approve this inquiry?')) return;
+        try { await setInquiry(q.id, { status:'approved' }); toast('Approved'); openInquiry({ ...q, status:'approved' }); show(current); }
+        catch (err) { toast(explain(err)); }
+      }];
   openDialog(q.name, [status, notes], {
     before:[
       h('p', { className:'muted' }, `${nice(q.inquiry_type)} · ${q.package ? nice(q.package) : 'No package'} · ${new Date(q.created_at).toLocaleString('en-IN')}`),
       h('p', {}, h('a', { href:'mailto:' + encodeURIComponent(q.email).replace('%40', '@') }, q.email)),
       h('div', { className:'detail' }, q.message)],
-    extra:[h('button', { className:'btn', type:'button', onclick:make[1] }, make[0])],
+    extra:make ? [h('button', { className:'btn', type:'button', onclick:make[1] }, make[0])] : [],
     onSave:form => setInquiry(q.id, values(form, [['status'], ['admin_notes']]))
   });
 }
@@ -315,7 +385,8 @@ const VIEWS = {
   async overview(){
     const [inq, eds, pros, pays] = await Promise.all(['inquiries','editors','projects','payments'].map(all));
     const sum = (dir, st) => pays.filter(p => p.direction === dir && p.status === st).reduce((t, p) => t + Math.round(p.amount * 100), 0) / 100;
-    const active = pros.filter(p => ['pending','in_progress','review'].includes(p.status));
+    const active = pros.filter(p => ['pending','in_progress','review','revision'].includes(p.status));
+    const count = st => pros.filter(p => p.status === st).length;
     const stat = (value, label) => h('div', { className:'stat' }, h('b', {}, String(value)), h('span', {}, label));
     return [h('h2', {}, 'Overview'), h('div', { className:'stats' },
       stat(inq.filter(i => i.status === 'new').length, 'New inquiries'),
@@ -326,11 +397,20 @@ const VIEWS = {
       stat(money(sum('client_in','pending')), 'Pending from clients'),
       stat(money(sum('editor_out','paid')), 'Paid to editors'),
       stat(money(sum('client_in','paid') - sum('editor_out','paid')), 'Net so far')),
+      h('h3', {}, 'Projects'), h('div', { className:'stats' },
+      stat(pros.length, 'Total projects'),
+      stat(count('pending'), 'Pending'),
+      stat(count('in_progress'), 'In progress'),
+      stat(count('review'), 'Waiting for review'),
+      stat(count('revision'), 'In revision'),
+      stat(count('completed'), 'Completed'),
+      stat(active.filter(p => !p.editor_id).length, 'No editor'),
+      stat(active.filter(p => p.priority === 'urgent').length, 'Urgent')),
       h('h3', {}, 'Recent inquiries'),
       ...inq.slice(0, 5).map(q => row(q.name, `${nice(q.inquiry_type)} · ${day(q.created_at)}`, q.status, () => openInquiry(q)))];
   },
   async inquiries(){
-    return listView('Inquiries', await all('inquiries'), { statuses:['new','contacted','quoted','converted','closed'], types:['project','editor','other'],
+    return listView('Inquiries', await all('inquiries'), { statuses:['new','contacted','quoted','approved','converted','closed'], types:['project','editor','other'],
       text:q => `${q.name} ${q.email} ${q.message}`,
       render:q => row(q.name, `${q.email} · ${nice(q.inquiry_type)} · ${day(q.created_at)}`, q.status, () => openInquiry(q)) });
   },
@@ -344,7 +424,7 @@ const VIEWS = {
     const names = new Map(eds.map(e => [e.id, e.name]));
     return listView('Projects', pros, { statuses:SCHEMA.projects.statuses, add:() => edit('projects'),
       text:p => `${p.title} ${p.client_name} ${names.get(p.editor_id) || ''}`,
-      render:p => row(p.title, [names.get(p.editor_id) || 'No editor', p.deadline && 'Due ' + day(p.deadline), p.price != null && money(p.price)].filter(Boolean).join(' · '), p.status, () => edit('projects', p)) });
+      render:p => row(p.title, [p.client_name, names.get(p.editor_id) || 'No editor', nice(p.priority) + ' priority', p.progress + '%', p.deadline && 'Due ' + day(p.deadline), p.price != null && money(p.price)].filter(Boolean).join(' · '), p.status, () => edit('projects', p)) });
   },
   async payments(){
     const [pays, pros] = await Promise.all([all('payments'), all('projects')]);

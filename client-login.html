@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#09090c">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src https://*.supabase.co; base-uri 'none'; form-action 'none'">
+<title>Client login | Cutline Studio</title>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="admin.css">
+</head>
+<body data-page="login">
+<main class="auth">
+  <h1>Client portal</h1>
+  <p class="muted">Sign in to view your Cutline Studio projects.</p>
+  <p id="msg" class="msg" role="status" aria-live="polite"></p>
+  <form id="login" hidden>
+    <label>Email<input name="email" type="email" autocomplete="username" required></label>
+    <label>Password<input name="password" type="password" autocomplete="current-password" minlength="8" required></label>
+    <button class="btn primary" type="submit">Sign in</button>
+    <button class="btn" type="button" id="forgot">Forgot password</button>
+  </form>
+  <form id="confirm" hidden>
+    <p>Continue to verify your password-reset link.</p>
+    <button class="btn primary" type="submit">Continue</button>
+  </form>
+  <form id="password" hidden>
+    <label>New password<input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
+    <label>Confirm new password<input name="again" type="password" autocomplete="new-password" minlength="8" required></label>
+    <button class="btn primary" type="submit">Save password</button>
+  </form>
+  <p><a href="./">Back to website</a></p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.121.0/dist/umd/supabase.js" integrity="sha384-8iyj9fdzaHyaEbnrpV+/XO7DfQDpyCLUCXjvf8ZUSCdo2V6Tl2aFEkgp+PKsaN+p" crossorigin="anonymous"></script>
+<script src="client.js"></script>
+</body>
+</html>

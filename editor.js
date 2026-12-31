@@ -45,7 +45,7 @@ function loginPage(){
   on('confirm', async () => {
     const { error } = await db.auth.verifyOtp({ token_hash, type });
     if (error) { show('login'); throw new Error('This link has expired or was already used. Tap "Forgot password" and open only the newest email.'); }
-    history.replaceState(null, '', location.pathname);
+    window.history.replaceState(null, '', location.pathname);
     show('password');
   });
   on('password', async f => {
@@ -98,7 +98,7 @@ async function act(button, name, args, done){
   }
   window.scrollTo(0, 0);
 }
-function history(id){
+function renderHistory(id){
   const list = h('div');
   const box = h('details', { className:'detail' }, h('summary', {}, 'Status history'), list);
   box.addEventListener('toggle', async () => {
@@ -144,7 +144,7 @@ function projectCard(x){
     link(x.last_link),
     ...(OPEN.includes(x.status) ? workForms(x) : []),
     filesBox(x),
-    history(x.id));
+    renderHistory(x.id));
 }
 /* ===== Private project files (Supabase Storage) =====
    Asli suraksha Storage ke RLS policies karte hain. Yahan ke checks sirf madad ke liye hain. */

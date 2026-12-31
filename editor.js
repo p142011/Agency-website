@@ -143,8 +143,251 @@ function projectCard(x){
     x.last_feedback && h('div', { className:'detail' }, h('b', {}, 'Admin feedback: '), x.last_feedback),
     link(x.last_link),
     ...(OPEN.includes(x.status) ? workForms(x) : []),
+    filesBox(x),
     history(x.id));
 }
+/* ===== Private project files (Supabase Storage) =====
+   Asli suraksha Storage ke RLS policies karte hain. Yahan ke checks sirf madad ke liye hain. */
+const BUCKET = 'Cutline-project-files';
+const MAX_BYTES = 500 * 1024 * 1024;
+const CHUNK = 6 * 1024 * 1024;                              // Supabase resumable upload ke liye zaroori size
+const UPLOAD_URL = CONFIG.url.replace('.supabase.co', '.storage.supabase.co') + '/storage/v1/upload/resumable';
+const TYPES = {                                             // bucket ke allowed MIME types jaisa hi
+  mp4:'video/mp4', mov:'video/quicktime', webm:'video/webm',
+  mp3:'audio/mpeg', wav:'audio/wav', m4a:'audio/mp4',
+  jpg:'image/jpeg', jpeg:'image/jpeg', png:'image/png', webp:'image/webp',
+  pdf:'application/pdf'
+};
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+let editorId = null;          // server se milta hai, kabhi andaaza nahi lagate
+let uploading = 0;
+const panels = new Map();     // project id -> file box (list dobara bane to bhi upload chalta rahe)
+
+addEventListener('beforeunload', e => { if (uploading) { e.preventDefault(); e.returnValue = ''; } });
+
+async function findEditorId(profile){
+  if (UUID.test(profile.editor_id || '')) return profile.editor_id;
+  try {
+    const { data, error } = await db.rpc('get_my_editor_id');
+    return !error && UUID.test(data || '') ? data : null;
+  } catch { return null; }
+}
+const newId = () => crypto.randomUUID ? crypto.randomUUID()
+  : '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16));
+const extension = name => name.includes('.') ? name.split('.').pop().toLowerCase() : '';
+const shownName = name => name.replace(/^[0-9a-f-]{36}__/i, '');
+const size = n => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.ceil((n || 0) / 1024) + ' KB';
+const storedName = file => {
+  const base = file.name.slice(0, file.name.lastIndexOf('.')).replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 60) || 'file';
+  return `${newId()}__${base}.${extension(file.name)}`;
+};
+function fileProblem(file){
+  if (!file) return 'Choose a file first.';
+  if (!Object.hasOwn(TYPES, extension(file.name))) return 'This file type is not allowed. Allowed: ' + Object.keys(TYPES).join(', ');
+  if (!file.size) return 'This file is empty.';
+  if (file.size > MAX_BYTES) return `This file is ${size(file.size)}. The limit is 500 MB.`;
+  return '';
+}
+
+/* ----- Upload: tukdon mein, taaki progress dikhe aur net tootne par wahin se chale ----- */
+const sleep = ms => new Promise(done => setTimeout(done, ms));
+function request(method, url, headers, body, onSent){
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open(method, url);
+    Object.entries(headers).forEach(([k, v]) => x.setRequestHeader(k, v));
+    x.timeout = 300000;
+    if (onSent) x.upload.onprogress = e => onSent(e.loaded);
+    x.onload = () => resolve(x);
+    x.onerror = x.ontimeout = () => reject(Object.assign(new Error('Network problem. Check your internet and try again.'), { retry:true }));
+    x.send(body || null);
+  });
+}
+async function uploadHeaders(){
+  const { session } = must(await db.auth.getSession());
+  if (!session) throw new Error('Your login has expired. Sign in again.');
+  return { authorization:'Bearer ' + session.access_token, apikey:CONFIG.publishableKey, 'tus-resumable':'1.0.0' };
+}
+function uploadError(x){
+  const text = String(x.responseText || '');
+  const message = x.status === 413 ? 'Supabase refused this size. The project or bucket limit is lower than this file (Free plan allows 50 MB).'
+    : x.status === 401 || x.status === 403 || /row-level security/i.test(text) ? 'Permission denied. The storage rules do not allow this upload.'
+    : `Upload failed (${x.status}). ${text.slice(0, 150)}`;
+  return Object.assign(new Error(message), { retry:[409, 423, 429].includes(x.status) || x.status >= 500 });
+}
+async function uploadFile(path, file, onProgress){
+  const meta = { bucketName:BUCKET, objectName:path, contentType:TYPES[extension(file.name)], cacheControl:'3600' };
+  const start = await request('POST', UPLOAD_URL, { ...await uploadHeaders(), 'x-upsert':'false', 'upload-length':String(file.size),
+    'upload-metadata':Object.entries(meta).map(([k, v]) => `${k} ${btoa(v)}`).join(',') });
+  if (start.status !== 201) throw uploadError(start);
+  const target = new URL(start.getResponseHeader('Location'), UPLOAD_URL);
+  // Login token sirf Supabase ko hi bhejna hai
+  if (target.protocol !== 'https:' || !target.hostname.endsWith('.supabase.co')) throw new Error('Unexpected upload address.');
+
+  let offset = 0, fails = 0;
+  while (offset < file.size) {
+    try {
+      const sent = await request('PATCH', target.href,
+        { ...await uploadHeaders(), 'upload-offset':String(offset), 'content-type':'application/offset+octet-stream' },
+        file.slice(offset, offset + CHUNK), n => onProgress((offset + n) / file.size));
+      if (sent.status !== 204) throw uploadError(sent);
+      const next = Number(sent.getResponseHeader('Upload-Offset'));
+      if (!(next > offset)) throw new Error('Upload failed. Try again.');
+      offset = next; fails = 0;
+      onProgress(offset / file.size);
+    } catch (err) {
+      if (!err.retry || ++fails > 5) throw err;
+      await sleep(2000 * fails);
+      try {
+        const head = await request('HEAD', target.href, await uploadHeaders());
+        if (head.status === 200) offset = Number(head.getResponseHeader('Upload-Offset')) || 0;
+      } catch { /* agli koshish mein dobara */ }
+    }
+  }
+}
+
+/* ----- List, private links, trash ----- */
+async function listFiles(folder){
+  const out = [];
+  for (let offset = 0; ; offset += 100) {
+    const data = must(await db.storage.from(BUCKET).list(folder, { limit:100, offset, sortBy:{ column:'created_at', order:'desc' } }));
+    out.push(...data.filter(f => f.id && f.name !== '.emptyFolderPlaceholder'));
+    if (data.length < 100) return out;
+  }
+}
+/* Har baar naya signed URL, 60 second ke liye. Public URL kabhi nahi. */
+async function openFile(path, downloadName){
+  // Phone browser popup na roke, isliye tab pehle hi kholte hain
+  const tab = downloadName ? null : window.open('', '_blank');
+  if (tab) tab.opener = null;
+  try {
+    const { signedUrl } = must(await db.storage.from(BUCKET).createSignedUrl(path, 60, downloadName ? { download:downloadName } : undefined));
+    if (downloadName) location.assign(signedUrl);
+    else if (tab) tab.location.replace(signedUrl);
+    else throw new Error('Your browser blocked the new tab. Use Download instead.');
+  } catch (err) {
+    tab?.close();
+    throw err;
+  }
+}
+const message = () => {
+  const el = h('p', { className:'msg' });
+  el.setAttribute('role', 'status');
+  el.show = (text, isError) => { el.textContent = text; el.classList.toggle('error', !!isError); };
+  return el;
+};
+
+function fileSection(projectId, spec){
+  const note = message(), list = h('div');
+  const needsId = ['working', 'trash'].includes(spec.kind);
+  const folder = () => `${projectId}/${spec.kind}` + (needsId ? '/' + editorId : '');
+  const box = h('section', {}, h('h3', {}, spec.title), note);
+  if (needsId && !editorId) {
+    note.show('Not available yet: your editor ID could not be confirmed. Please contact Cutline Studio.', true);
+    return { box, load:async () => {}, setClosed:() => {} };
+  }
+  let latest = 0;
+  async function load(){
+    const mine = ++latest;
+    list.replaceChildren(h('p', { className:'muted' }, 'Loading files…'));
+    try {
+      const files = await listFiles(folder());
+      if (mine !== latest) return;
+      list.replaceChildren(...(files.length ? files.map(row) : [h('p', { className:'muted' }, 'No files here.')]));
+    } catch (err) {
+      if (mine !== latest) return;
+      list.replaceChildren(h('p', { className:'msg error' }, 'Could not load files. ' + (err.message || '')));
+    }
+  }
+  function action(label, task){
+    const b = h('button', { type:'button', className:'btn' }, label);
+    b.addEventListener('click', async () => {
+      b.disabled = true;
+      note.show('');
+      try { await task(); }
+      catch (err) { note.show(err.message || 'Something went wrong. Try again.', true); }
+      finally { b.disabled = false; }
+    });
+    return b;
+  }
+  function row(file){
+    const path = `${folder()}/${file.name}`, name = shownName(file.name);
+    return h('div', { className:'detail' }, h('b', {}, name), h('br'),
+      h('span', { className:'muted' }, [size(file.metadata?.size), file.created_at && when(file.created_at)].filter(Boolean).join(' · ')),
+      h('div', { className:'actions' },
+        spec.view && action('View', () => openFile(path)),
+        spec.download && action('Download', () => openFile(path, name)),
+        spec.trash && action('Move to Trash', async () => {
+          if (!confirm(`Move "${name}" to Trash? You cannot restore it yourself.`)) return;
+          must(await db.storage.from(BUCKET).move(path, `${projectId}/trash/${editorId}/${file.name}`));
+          note.show('Moved to Trash.');
+          await Promise.all([load(), spec.onTrash()]);
+        })));
+  }
+
+  let form = null;
+  if (spec.upload) {
+    const input = h('input', { type:'file', accept:Object.keys(TYPES).map(e => '.' + e).join(',') });
+    const button = h('button', { type:'button', className:'btn primary' }, 'Upload');
+    const bar = h('progress', { max:100, value:0, hidden:true });
+    input.addEventListener('change', () => {
+      const file = input.files[0], problem = file ? fileProblem(file) : '';
+      note.show(problem || (file ? `${file.name} · ${size(file.size)}` : ''), !!problem);
+    });
+    button.addEventListener('click', async () => {
+      const file = input.files[0], problem = fileProblem(file);
+      if (problem) return note.show(problem, true);
+      input.disabled = button.disabled = true;
+      bar.hidden = false; bar.value = 0;
+      uploading++;
+      note.show('Uploading… 0%. Keep this page open.');
+      try {
+        await uploadFile(`${folder()}/${storedName(file)}`, file, part => {
+          bar.value = Math.floor(part * 100);
+          note.show(`Uploading… ${Math.floor(part * 100)}%. Keep this page open.`);
+        });
+        input.value = '';
+        note.show(`Uploaded: ${file.name}`);
+        await load();
+      } catch (err) {
+        note.show(err.message || 'Upload failed. Try again.', true);
+      } finally {
+        uploading = Math.max(0, uploading - 1);
+        input.disabled = button.disabled = false;
+        bar.hidden = true;
+      }
+    });
+    form = h('div', {}, h('label', {}, 'Choose a file (500 MB or less)', input), bar, h('div', { className:'actions' }, button));
+    box.append(form);
+  }
+  box.append(list);
+  return { box, load, setClosed:closed => { if (form) form.hidden = closed; } };
+}
+
+function filesBox(x){
+  let panel = panels.get(x.id);
+  if (!panel) {
+    const trash = fileSection(x.id, { kind:'trash', title:'Trash', view:true });
+    const sections = [
+      fileSection(x.id, { kind:'originals', title:'Original client files', view:true, download:true }),
+      fileSection(x.id, { kind:'working', title:'My working files', view:true, download:true, upload:true, trash:true, onTrash:() => trash.load() }),
+      fileSection(x.id, { kind:'finals', title:'Final deliverables', download:true, upload:true }),
+      trash
+    ];
+    const refresh = h('button', { type:'button', className:'btn' }, 'Refresh files');
+    const loadAll = () => sections.forEach(s => s.load());
+    refresh.addEventListener('click', loadAll);
+    const el = h('details', { className:'detail' }, h('summary', {}, 'Project files'), refresh, ...sections.map(s => s.box));
+    let loaded = false;
+    el.addEventListener('toggle', () => { if (el.open && !loaded) { loaded = true; loadAll(); } });
+    panel = { el, sections };
+    panels.set(x.id, panel);
+  }
+  // Approved ya cancelled project mein naya upload nahi
+  panel.sections.forEach(s => s.setClosed(['completed','cancelled'].includes(x.status)));
+  return panel.el;
+}
+
 const VIEWS = {
   profile(p){
     const line = (label, value) => value && h('p', {}, h('b', {}, label + ': '), value);
@@ -160,11 +403,16 @@ const VIEWS = {
 let profileView, msgBox;
 async function loadProjects(){
   const projects = must(await db.rpc('get_my_work'));
+  for (const id of panels.keys()) if (!projects.some(x => x.id === id)) panels.delete(id);
   $('#view').replaceChildren(msgBox, profileView, VIEWS.projects(projects));
 }
 async function dashboard(){
   msgBox = $('#msg');
-  const out = async () => { await db.auth.signOut({ scope:'local' }); location.replace('editor-login.html'); };
+  const out = async () => {
+    if (uploading && !confirm('An upload is still running. Sign out and cancel it?')) return;
+    uploading = 0;
+    await db.auth.signOut({ scope:'local' }); location.replace('editor-login.html');
+  };
   $('#signout').addEventListener('click', out);
   try {
     const { session } = must(await db.auth.getSession());
@@ -172,6 +420,7 @@ async function dashboard(){
     const profile = must(await db.rpc('get_my_profile'))[0];
     if (!profile) return say('Your editor account is not active. Please contact Cutline Studio.', true);
     profileView = VIEWS.profile(profile);
+    editorId = await findEditorId(profile);
     await loadProjects();
     say('');
   } catch (err) {

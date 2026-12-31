@@ -79,6 +79,72 @@ function loginPage(){
 }
 
 /* ===== Editor dashboard (aage ke features yahin judenge) ===== */
+const STATUS = { pending:'Not started', in_progress:'In progress', review:'Waiting for review', revision:'Revision needed', completed:'Approved', cancelled:'Cancelled' };
+const OPEN = ['pending','in_progress','revision'];          // in status mein editor kaam bhej sakta hai
+const when = v => new Date(v).toLocaleString('en-IN', { dateStyle:'medium', timeStyle:'short' });
+const link = url => /^https:\/\//.test(url || '') && h('a', { href:url, target:'_blank', rel:'noopener noreferrer' }, 'Open your last submitted link');
+
+/* Button dabne par server function chalao, phir list dobara load karo */
+async function act(button, name, args, done){
+  button.disabled = true;
+  say('');
+  try {
+    must(await db.rpc(name, args));
+    await loadProjects();
+    say(done);
+  } catch (err) {
+    say(err.message || 'Something went wrong. Try again.', true);
+    button.disabled = false;
+  }
+  window.scrollTo(0, 0);
+}
+function history(id){
+  const list = h('div');
+  const box = h('details', { className:'detail' }, h('summary', {}, 'Status history'), list);
+  box.addEventListener('toggle', async () => {
+    if (!box.open) return;
+    try {
+      const rows = must(await db.rpc('get_my_project_history', { p_project:id }));
+      list.replaceChildren(...rows.reverse().map(r => h('p', { className:'muted' }, `${when(r.created_at)} · ${STATUS[r.to_status] || nice(r.to_status)} · ${r.progress}%`)));
+    } catch (err) { list.replaceChildren(h('p', { className:'msg error' }, err.message || 'Could not load.')); }
+  });
+  return box;
+}
+function workForms(x){
+  const percent = h('input', { type:'number', min:'0', max:'100', step:'1', value:x.progress, inputMode:'numeric' });
+  const save = h('button', { type:'button', className:'btn' }, 'Save progress');
+  save.addEventListener('click', () => {
+    const n = Number(percent.value);
+    if (percent.value === '' || !Number.isInteger(n) || n < 0 || n > 100) return say('Progress must be a number from 0 to 100.', true);
+    act(save, 'editor_update_progress', { p_project:x.id, p_progress:n }, 'Progress saved.');
+  });
+  const url = h('input', { type:'url', placeholder:'https://', maxLength:500 });
+  const note = h('textarea', { maxLength:2000 });
+  const send = h('button', { type:'button', className:'btn primary' }, 'Submit for review');
+  send.addEventListener('click', () => {
+    const value = url.value.trim();
+    if (!/^https:\/\/\S+$/.test(value)) { url.focus(); return alert('Enter a link that starts with https://'); }
+    if (!confirm('Submit this work for review? You cannot change it until the admin replies.')) return;
+    act(send, 'editor_submit_work', { p_project:x.id, p_link:value, p_note:note.value.trim() }, 'Work submitted for review.');
+  });
+  return [h('label', {}, 'Progress (%)', percent), save,
+    h('h3', {}, 'Submit completed work'),
+    h('label', {}, 'Work link (Google Drive etc.). Give access only to Cutline Studio, not "anyone with the link".', url),
+    h('label', {}, 'Note for admin (optional)', note), send];
+}
+function projectCard(x){
+  const overdue = OPEN.includes(x.status) && x.deadline && x.deadline < new Date().toLocaleDateString('en-CA');
+  return h('div', { className:'card' }, h('h3', {}, x.title),
+    h('span', { className:'badge' }, STATUS[x.status] || nice(x.status)),
+    h('p', { className:'muted' }, [nice(x.priority) + ' priority', x.package && nice(x.package) + ' package',
+      x.deadline && 'Due ' + x.deadline + (overdue ? ' (overdue)' : ''), 'Revisions used: ' + x.revisions_used].filter(Boolean).join(' · ')),
+    h('p', {}, `Progress: ${x.progress}% `, h('progress', { max:100, value:x.progress })),
+    h('div', { className:'detail' }, x.brief || 'No brief added yet.'),
+    x.last_feedback && h('div', { className:'detail' }, h('b', {}, 'Admin feedback: '), x.last_feedback),
+    link(x.last_link),
+    ...(OPEN.includes(x.status) ? workForms(x) : []),
+    history(x.id));
+}
 const VIEWS = {
   profile(p){
     const line = (label, value) => value && h('p', {}, h('b', {}, label + ': '), value);
@@ -86,13 +152,18 @@ const VIEWS = {
       line('Skills', p.skills), line('Experience', p.experience), line('Portfolio', p.portfolio_url), line('About', p.intro));
   },
   projects(list){
-    const card = x => h('div', { className:'card' }, h('b', {}, x.title),
-      h('p', { className:'muted' }, [x.package && nice(x.package) + ' package', x.deadline && 'Due ' + x.deadline, 'Revisions used: ' + x.revisions_used].filter(Boolean).join(' · ')),
-      h('span', { className:'badge' }, nice(x.status)));
-    return h('section', {}, h('h2', {}, 'My projects'), ...(list.length ? list.map(card) : [h('p', { className:'muted' }, 'No projects assigned yet.')]));
+    // Jin par kaam baaki hai woh upar
+    const sorted = [...list].sort((a, b) => !OPEN.includes(a.status) - !OPEN.includes(b.status));
+    return h('section', {}, h('h2', {}, 'My projects'), ...(sorted.length ? sorted.map(projectCard) : [h('p', { className:'muted' }, 'No projects assigned yet.')]));
   }
 };
+let profileView, msgBox;
+async function loadProjects(){
+  const projects = must(await db.rpc('get_my_work'));
+  $('#view').replaceChildren(msgBox, profileView, VIEWS.projects(projects));
+}
 async function dashboard(){
+  msgBox = $('#msg');
   const out = async () => { await db.auth.signOut({ scope:'local' }); location.replace('editor-login.html'); };
   $('#signout').addEventListener('click', out);
   try {
@@ -100,9 +171,9 @@ async function dashboard(){
     if (!session) return location.replace('editor-login.html');
     const profile = must(await db.rpc('get_my_profile'))[0];
     if (!profile) return say('Your editor account is not active. Please contact Cutline Studio.', true);
-    const projects = must(await db.rpc('get_my_projects'));
+    profileView = VIEWS.profile(profile);
+    await loadProjects();
     say('');
-    $('#view').replaceChildren(VIEWS.profile(profile), VIEWS.projects(projects));
   } catch (err) {
     say(err.message || 'Could not load. Refresh the page.', true);
   }

@@ -1,7 +1,7 @@
 'use strict';
 /* Reusable Web Push. Yahan sirf PUBLIC VAPID key aati hai, private key KABHI nahi. */
 window.CutlinePush = (() => {
-  const VAPID_PUBLIC = 'PASTE_PUBLIC_KEY_HERE';
+  const VAPID_PUBLIC = 'BFalq6O08wd05c9M7mzz7Ljtbkkc5XIwS4Veysb4OXDjmQGnuCQOlha_W3A2xpYnVtdJ0w9Rkry5kpgCh91UIis';
   const supported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
   const bytes = s => Uint8Array.from(atob((s + '='.repeat((4 - s.length % 4) % 4)).replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
   const current = async () => (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription();

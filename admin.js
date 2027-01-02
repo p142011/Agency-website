@@ -147,7 +147,7 @@ const SCHEMA = {
     ['title','Title','text',null,true], ['client_name','Client name','text'], ['client_email','Client email','email'],
     ['status','Status','select',['pending','in_progress','review','revision','completed','cancelled']], ['priority','Priority','select',[['normal','Normal'],['low','Low'],['high','High'],['urgent','Urgent']]], ['package','Package','select',PACKAGES],
     ['price','Price (₹)','number'], ['deadline','Deadline','date'], ['editor_id','Editor','select','editors'],
-    ['revisions_used','Revisions used','number'], ['editor_brief','Brief for editor (client ka naam, email ya phone na likhein)','textarea'], ['notes','Private notes (only admin)','textarea']] },
+    ['revisions_used','Revisions used','number'], ['editor_brief','Brief for editor (client ka naam, email ya phone na likhein)','textarea'], ['client_message','Message for client (client ko dikhega)','textarea'], ['notes','Private notes (only admin)','textarea']] },
   payments: { one:'payment', statuses:['pending','paid','cancelled'], fields:[
     ['project_id','Project','select','projects',true], ['direction','Type','select',[['client_in','Received from client'],['editor_out','Paid to editor']]],
     ['amount','Amount (₹)','number',null,true], ['status','Status','select',['pending','paid','cancelled']],
@@ -634,6 +634,27 @@ const VIEWS = {
     return listView('Payments', pays, { statuses:SCHEMA.payments.statuses, add:() => edit('payments'),
       text:p => `${names.get(p.project_id)} ${p.reference} ${p.method}`,
       render:p => row(`${money(p.amount)} · ${label(p)}`, [names.get(p.project_id), day(p.paid_on || p.created_at)].join(' · '), p.status, () => edit('payments', p)) });
+  },
+  async reviews(){
+    const rows = must(await db.from('client_reviews').select('*').order('created_at', { ascending:false }).limit(200));
+    const card = r => {
+      const act = (label, className, task) => {
+        const b = h('button', { type:'button', className }, label);
+        b.addEventListener('click', async () => {
+          b.disabled = true;
+          try { await task(); show('reviews'); }
+          catch (err) { toast(explain(err)); b.disabled = false; }
+        });
+        return b;
+      };
+      return h('div', { className:'card' }, h('b', {}, r.client_name), h('br'),
+        h('span', {}, '★'.repeat(r.rating) + '☆'.repeat(5 - r.rating)), ' ', h('span', { className:'badge' }, r.published ? 'Published' : 'Waiting'),
+        h('p', {}, r.comment),
+        h('div', { className:'actions' },
+          act(r.published ? 'Hide from website' : 'Publish on website', 'btn primary', async () => must(await db.from('client_reviews').update({ published:!r.published }).eq('id', r.id))),
+          act('Delete', 'btn danger', async () => { if (confirm('Delete this review?')) must(await db.from('client_reviews').delete().eq('id', r.id)); })));
+    };
+    return [h('h2', {}, 'Client reviews'), ...(rows.length ? rows.map(card) : [h('p', { className:'muted' }, 'No reviews yet.')])];
   },
   async settings(){
     const s = must(await db.from('settings').select('*').eq('id', 1).single());

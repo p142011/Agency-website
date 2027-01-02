@@ -482,6 +482,8 @@ async function projectPanel(p){
   ]);
   const names = new Map(eds.map(e => [e.id, e.name]));
   const when = v => new Date(v).toLocaleString('en-IN', { dateStyle:'medium', timeStyle:'short' });
+  const [requests, responses] = await Promise.all(['revision_requests','assignment_responses'].map(t =>
+    db.from(t).select('*').eq('project_id', p.id).order('created_at', { ascending:false }).then(must)));
   const link = url => /^https:\/\//.test(url) ? h('a', { href:url, target:'_blank', rel:'noopener noreferrer' }, 'Open submitted work') : h('span', {}, url);
 
   const submission = s => {
@@ -513,6 +515,10 @@ async function projectPanel(p){
 
   return [
     h('p', { className:'muted' }, `${nice(p.status)} · ${nice(p.priority)} priority · Progress ${p.progress}%`),
+    p.editor_id && p.assignment_status === 'pending' && h('p', {}, 'Waiting for the editor to accept.'),
+    ...responses.map(r => h('div', { className:'detail' }, `${names.get(r.editor_id) || 'Editor'} ${r.response} · ${when(r.created_at)}${r.reason ? '\nReason: ' + r.reason : ''}`)),
+    requests.length && h('h3', {}, `Client change requests (${requests.length})`),
+    ...requests.map(r => h('div', { className:'detail' }, `${when(r.created_at)}\n${r.message}`)),
     filesBox(p.id),
     subs.length && h('h3', {}, 'Submissions'),
     ...subs.map(submission),
@@ -661,9 +667,17 @@ const VIEWS = {
   async projects(){
     const [pros, eds] = await Promise.all([all('projects'), all('editors')]);
     const names = new Map(eds.map(e => [e.id, e.name]));
-    return listView('Projects', pros, { statuses:SCHEMA.projects.statuses, add:() => edit('projects'),
+    const news = must(await db.from('assignment_responses').select('*').eq('seen', false).order('created_at', { ascending:false }).limit(50));
+    const titles = new Map(pros.map(p => [p.id, p.title]));
+    const alerts = news.map(r => h('div', { className:'card' }, h('b', {}, `${names.get(r.editor_id) || 'Editor'} ${r.response}: ${titles.get(r.project_id) || 'project'}`),
+      r.reason && h('p', {}, 'Reason: ' + r.reason),
+      h('button', { type:'button', className:'btn', onclick:async () => {
+        try { must(await db.from('assignment_responses').update({ seen:true }).eq('id', r.id)); show('projects'); } catch (err) { toast(explain(err)); }
+      } }, 'Mark as seen')));
+    const nodes = listView('Projects', pros, { statuses:SCHEMA.projects.statuses, add:() => edit('projects'),
       text:p => `${p.title} ${p.client_name} ${names.get(p.editor_id) || ''}`,
-      render:p => row(p.title, [p.client_name, names.get(p.editor_id) || 'No editor', nice(p.priority) + ' priority', p.progress + '%', p.deadline && 'Due ' + day(p.deadline), p.price != null && money(p.price)].filter(Boolean).join(' · '), p.status, () => edit('projects', p)) });
+      render:p => row(p.title, [p.editor_id && p.assignment_status === 'pending' && 'Awaiting editor', p.client_name, names.get(p.editor_id) || 'No editor', nice(p.priority) + ' priority', p.progress + '%', p.deadline && 'Due ' + day(p.deadline), p.price != null && money(p.price)].filter(Boolean).join(' · '), p.status, () => edit('projects', p)) });
+    return [...alerts, ...nodes];
   },
   async payments(){
     const [pays, pros] = await Promise.all([all('payments'), all('projects')]);
@@ -744,8 +758,8 @@ $('#tabs').append(...Object.keys(VIEWS).map(k => {
 }));
 async function updateBadges(){
   if ($('#app').hidden || document.hidden) return;
-  for (const [tab, table, status] of [['inquiries','inquiries','new'], ['editors','editors','applied']]) {
-    const { count, error } = await db.from(table).select('id', { count:'exact', head:true }).eq('status', status);
+  for (const [tab, table, column, value] of [['inquiries','inquiries','status','new'], ['editors','editors','status','applied'], ['projects','assignment_responses','seen',false]]) {
+    const { count, error } = await db.from(table).select('id', { count:'exact', head:true }).eq(column, value);
     if (error) continue;
     const button = $(`#tabs [data-tab="${tab}"]`);
     button.replaceChildren(nice(tab), ...(count ? [h('span', { className:'count', title:`${count} new` }, String(count))] : []));

@@ -225,6 +225,40 @@ function reviewForm(p, done){
     h('p', { className:'cd-muted' }, 'If we publish your review, your name, rating and feedback appear on this website.'), send, note);
 }
 
+/* ===== Change requests ===== */
+function revisionPanel(id){
+  const root = h('div'), info = h('p', { className:'cd-muted' }), history = h('div');
+  const text = h('textarea', { maxLength:2000, placeholder:'Example: at 0:12 change the caption colour' });
+  const send = h('button', { type:'button', className:'btn btn-ghost' }, 'Request change');
+  const note = newMessage();
+  const form = h('div', { hidden:true }, h('label', {}, 'What should we change? Your editor sees this message, so do not include phone or email.', text), send);
+  root.append(h('h4', {}, 'Change requests'), info, form, note, history);
+  let completed = false;
+  async function load(done){
+    completed = done;
+    try {
+      const data = must(await db.rpc('get_client_revisions', { p_project:id }));
+      const left = Math.max(0, data.limit - data.requests.length);
+      info.textContent = `${data.requests.length} of ${data.limit} revisions used, ${left} left.`;
+      form.hidden = !completed || !left;
+      history.replaceChildren(...data.requests.map(r => h('p', {}, h('span', { className:'cd-muted' }, whenText(r.created_at)), r.message)));
+    } catch { info.textContent = 'Change requests could not be loaded.'; }
+  }
+  send.addEventListener('click', async () => {
+    const value = text.value.trim();
+    if (value.length < 10) return say(note, 'Write at least 10 characters.', true);
+    if (!confirm('Send this change request? It uses one revision.')) return;
+    send.disabled = true;
+    try {
+      must(await db.rpc('request_client_revision', { p_project:id, p_message:value }));
+      text.value = ''; say(note, 'Sent. Your project is back in editing.');
+      await refreshProjects();
+    } catch (err) { say(note, err.message || 'Could not send. Try again.', true); }
+    finally { send.disabled = false; }
+  });
+  return { root, load };
+}
+
 /* ===== Project cards ===== */
 let uploading = 0;
 const cards = new Map();
@@ -235,12 +269,13 @@ function makeCard(id){
   const bar = h('progress', { className:'cd-bar', max:100, value:0 }), percent = h('span', { className:'cd-muted' });
   const note = h('div', { className:'cd-note', hidden:true });
   const updates = h('div'), upload = h('div'), finalBox = h('div', { hidden:true }), review = h('div');
+  const changes = revisionPanel(id);
   const originals = fileList(id, 'originals', true), finals = fileList(id, 'finals', false);
   upload.append(uploader(id, originals.load));
   finalBox.append(h('h4', {}, 'Final delivery'), h('p', {}, 'Your project is completed. Download your final files below (newest first).'), finals.box);
   const refresh = h('button', { type:'button', className:'cd-link' }, 'Refresh files');
   const root = h('article', { className:'cd-card' }, title, badge, facts, h('h4', {}, 'Work progress'), bar, percent, note,
-    finalBox, h('h4', {}, 'Your original files'), upload, originals.box, refresh, h('h4', {}, 'Project updates'), updates, review);
+    finalBox, changes.root, h('h4', {}, 'Your original files'), upload, originals.box, refresh, h('h4', {}, 'Project updates'), updates, review);
 
   let lastStatus = null, lastReview = null;
   async function history(){
@@ -265,7 +300,7 @@ function makeCard(id){
     note.textContent = p.client_message ? 'Message from Cutline Studio:\n' + p.client_message : '';
     upload.hidden = completed;
     finalBox.hidden = !completed;
-    if (p.status !== lastStatus) { history(); if (completed) finals.load(); lastStatus = p.status; }
+    if (p.status !== lastStatus) { history(); changes.load(completed); if (completed) finals.load(); lastStatus = p.status; }
     // Review form ko baar baar nahi banate, warna likha hua text mit jaata
     const state = !completed ? 'none' : p.review_rating ? 'done' : 'form';
     if (state !== lastReview) {

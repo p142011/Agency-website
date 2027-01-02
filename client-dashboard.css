@@ -1,0 +1,34 @@
+/* Client Dashboard aur Client Reviews. Colours index.html ke tokens se aate hain. */
+.cd-section[hidden],.cd-section [hidden]{display:none!important}
+.cd-section h2{margin-bottom:10px}
+.cd-lead{color:var(--muted);margin-bottom:24px;max-width:56ch}
+.cd-card,.cd-login{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:clamp(20px,4vw,32px);margin-bottom:20px;overflow-wrap:anywhere}
+.cd-login{max-width:480px}
+.cd-card h3{font-size:1.5rem;margin-bottom:10px}
+.cd-card h4{font:700 1.05rem var(--display);margin:28px 0 10px}
+.cd-badge{display:inline-block;border:1px solid var(--violet);background:rgba(143,123,255,.14);border-radius:999px;padding:3px 14px;font-size:.85rem;font-weight:600}
+.cd-badge.done{border-color:#5fd39a;background:rgba(95,211,154,.14)}
+.cd-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin-top:18px}
+.cd-facts div{border-top:1px solid var(--line);padding-top:10px}
+.cd-facts span,.cd-muted{display:block;color:var(--muted);font-size:.88rem}
+.cd-bar{display:block;width:100%;height:10px;margin:8px 0;accent-color:var(--violet)}
+.cd-note{border-left:3px solid var(--blue);background:rgba(77,163,255,.09);border-radius:8px;padding:12px 14px;margin-top:16px;white-space:pre-wrap}
+.cd-file{display:flex;flex-wrap:wrap;gap:8px 16px;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding:12px 0}
+.cd-file>div:first-child{min-width:0}
+.cd-card input[type=file],.cd-login input,.cd-card textarea{width:100%;background:var(--ink);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:12px 14px;min-height:48px;font:inherit;margin:6px 0 12px}
+.cd-card textarea{min-height:110px;resize:vertical}
+.cd-msg:not(:empty){margin:10px 0;padding:10px 14px;border-radius:10px;background:rgba(143,123,255,.16);white-space:pre-line}
+.cd-msg.bad:not(:empty){background:rgba(255,123,138,.14);color:#ff9aa6}
+.cd-link{background:none;border:0;color:var(--muted);text-decoration:underline;cursor:pointer;font:inherit;padding:8px 0}
+.cd-stars{display:flex;flex-direction:row-reverse;justify-content:flex-end;border:0;margin-bottom:8px}
+.cd-stars input{position:absolute;opacity:0;width:1px;height:1px}
+.cd-stars label{font-size:2.2rem;line-height:1;color:#4a4a5a;cursor:pointer;padding:4px}
+.cd-stars input:checked~label{color:#ffc857}
+.cd-stars input:focus-visible+label{outline:2px solid var(--violet);border-radius:6px}
+.cd-reviews{display:grid;gap:20px;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr))}
+.cd-review{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:24px;overflow-wrap:anywhere}
+.cd-review .cd-rating{color:#ffc857;letter-spacing:3px;font-size:1.15rem}
+.cd-review p{margin:12px 0;white-space:pre-wrap}
+.cd-insta{display:inline-flex;align-items:center;gap:10px;min-height:44px;text-decoration:none;font-weight:600}
+.cd-insta svg{width:24px;height:24px;flex:none}
+.cd-insta:hover{color:var(--violet)}

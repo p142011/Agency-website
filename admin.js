@@ -7,7 +7,16 @@ const CONFIG = {
 
   
 };
-const IDLE_MINUTES = 30;
+const IDLE_MINUTES = 30;              // normal login
+const TRUSTED_IDLE_MINUTES = 12 * 60; // "Trust this device"
+const TRUST = 'cutline-admin-trust', ACTIVE = 'cutline-admin-active';
+const trusted = () => localStorage.getItem(TRUST) === '1';
+/* Trusted ho to login localStorage mein, warna sirf is tab mein */
+const authStore = {
+  getItem:k => sessionStorage.getItem(k) ?? (trusted() ? localStorage.getItem(k) : null),
+  setItem:(k, v) => { (trusted() ? localStorage : sessionStorage).setItem(k, v); (trusted() ? sessionStorage : localStorage).removeItem(k); },
+  removeItem:k => { sessionStorage.removeItem(k); localStorage.removeItem(k); }
+};
 
 const $ = s => document.querySelector(s);
 /* Saara data textContent se dikhta hai, kabhi innerHTML se nahi (XSS se bachav) */
@@ -35,7 +44,7 @@ if (!CONFIG.publishableKey.startsWith('sb_publishable_') || !window.supabase) {
   throw new Error('config');
 }
 const db = window.supabase.createClient(CONFIG.url, CONFIG.publishableKey, {
-  auth:{ storage:sessionStorage, detectSessionInUrl:false }   // closing the tab signs you out
+  auth:{ storage:authStore, storageKey:'cutline-admin', detectSessionInUrl:false }
 });
 
 /* ===== Sign in and 2FA ===== */
@@ -52,6 +61,10 @@ const must = ({ data, error }) => { if (error) throw error; return data; };
 async function route(){
   const { session } = must(await db.auth.getSession());
   if (!session) return authScreen('login');
+  if (trusted() && Date.now() - Number(localStorage.getItem(ACTIVE)) > TRUSTED_IDLE_MINUTES * 60000) {
+    await db.auth.signOut({ scope:'local' });
+    return authScreen('login', 'Signed out after a long break. Sign in again.');
+  }
   const level = must(await db.auth.mfa.getAuthenticatorAssuranceLevel());
   if (level.currentLevel !== 'aal2') {
     // Editor account ko admin 2FA setup tak na le jaayein
@@ -69,6 +82,7 @@ async function route(){
     return authScreen('login', 'This account does not have admin access.', true);
   }
   $('#auth').hidden = true; $('#app').hidden = false;
+  touch();
   show(current);
 }
 async function startMfa(){
@@ -94,6 +108,8 @@ async function submit(form, task){
 $('#login').addEventListener('submit', e => {
   e.preventDefault();
   submit(e.target, async f => {
+    if (f.get('trust')) { localStorage.setItem(TRUST, '1'); localStorage.setItem(ACTIVE, Date.now()); }
+    else localStorage.removeItem(TRUST);
     must(await db.auth.signInWithPassword({ email:f.get('email').trim(), password:f.get('password') }));
     e.target.reset();
     await route();
@@ -112,13 +128,25 @@ async function signOut(){
   if (uploading && !confirm('An upload is still running. Sign out and cancel it?')) return;
   uploading = 0;
   await db.auth.signOut({ scope:'local' });
+  localStorage.removeItem(TRUST); localStorage.removeItem(ACTIVE);
   location.reload();            // clears all private data from the page
 }
 document.querySelectorAll('[data-signout]').forEach(b => b.addEventListener('click', signOut));
 
 let lastActive = Date.now();
-['pointerdown','keydown','scroll'].forEach(ev => addEventListener(ev, () => lastActive = Date.now(), { passive:true }));
-setInterval(() => { if (!$('#app').hidden && Date.now() - lastActive > IDLE_MINUTES * 60000) signOut(); }, 30000);
+function touch(){
+  lastActive = Date.now();
+  if (trusted()) localStorage.setItem(ACTIVE, lastActive);
+}
+const idleTooLong = () => trusted()
+  ? Date.now() - Number(localStorage.getItem(ACTIVE)) > TRUSTED_IDLE_MINUTES * 60000
+  : Date.now() - lastActive > IDLE_MINUTES * 60000;
+['pointerdown','keydown','scroll'].forEach(ev => addEventListener(ev, () => {
+  if ($('#app').hidden) return;
+  if (idleTooLong()) return signOut();
+  touch();
+}, { passive:true }));
+setInterval(() => { if (!$('#app').hidden && idleTooLong()) signOut(); }, 30000);
 
 /* ===== Data ===== */
 async function all(table){
@@ -140,7 +168,7 @@ function explain(err){
 const PACKAGES = [['', 'No package'], 'basic', 'advanced', 'premium'];
 const SCHEMA = {
   editors: { one:'editor', statuses:['applied','assessment','approved','paused','rejected'], fields:[
-    ['name','Name','text',null,true], ['email','Email','email',null,true], ['status','Status','select',['applied','assessment','approved','paused','rejected']],
+    ['name','Name','text',null,true], ['email','Email','email',null,true], ['status','Status','select',['applied','assessment','approved','paused','rejected']], ['available','Available for new projects','select',[['true','Yes'],['false','No']]],
     ['software','Software','text'], ['skills','Skills','text'], ['portfolio_url','Portfolio link (https://)','url'],
     ['rate','Rate per video (₹)','number'], ['notes','Notes','textarea']] },
   projects: { one:'project', statuses:['pending','in_progress','review','revision','completed','cancelled'], fields:[
@@ -210,16 +238,21 @@ async function edit(table, row = {}, afterInsert){
     for (const f of s.fields) if (typeof f[3] === 'string') lookups[f[3]] = await all(f[3]);
     let review = [];
     if (table === 'projects') {
-      // Sirf approved editors; jo pehle se assigned hai woh dikhta rahe
-      lookups.editors = lookups.editors.filter(e => e.status === 'approved' || e.id === row.editor_id);
+      // Sirf approved aur available editors; jo pehle se assigned hai woh dikhta rahe
+      lookups.editors = lookups.editors.filter(e => (e.status === 'approved' && e.available === true) || e.id === row.editor_id);
       if (row.id) {
         row = must(await db.from('projects').select('*').eq('id', row.id).single());
         review = await projectPanel(row);
       }
     }
+    if (table === 'editors' && row.id) {
+      const mine = must(await db.from('client_reviews').select('*').eq('editor_id', row.id).order('created_at', { ascending:false }));
+      review = [...applicationDetails(row), h('details', { className:'detail' }, h('summary', {}, `Client reviews (${mine.length})`),
+        ...mine.map(r => h('p', {}, `${stars(r.rating)} ${r.client_name}: ${r.comment}`)))];
+    }
     let initial = null;
     openDialog((row.id ? 'Edit ' : 'New ') + s.one, s.fields.map(f => input(f, row[f[0]], lookups)), {
-      before:table === 'editors' && row.id ? applicationDetails(row) : review,
+      before:review,
       extra:table === 'editors' && row.id ? reviewButtons(row) : [],
       onSave:async form => {
         const data = values(form, s.fields);
@@ -407,7 +440,7 @@ function fileSection(projectId, kind, title, canUpload){
       note.show('Uploading… 0%. Keep this page open.');
       try {
         await uploadFile(`${projectId}/${kind}/${storedName(file)}`, file, part => {
-          lastActive = Date.now();              // lambe upload mein auto sign-out na ho
+          touch();                              // lambe upload mein auto sign-out na ho
           bar.value = Math.floor(part * 100);
           note.show(`Uploading… ${Math.floor(part * 100)}%. Keep this page open.`);
         });
@@ -535,7 +568,7 @@ function reviewButtons(e){
 }
 
 function openInquiry(q){
-  const status = input(['status','Status','select',['new','contacted','quoted','approved','converted','closed']], q.status);
+  const status = input(['status','Status','select',['new','contacted','quoted','approved','converted','closed','rejected']], q.status);
   const notes = input(['admin_notes','Private notes','textarea'], q.admin_notes);
   notes.querySelector('textarea').maxLength = 5000;
   const make = q.inquiry_type === 'editor'
@@ -554,7 +587,11 @@ function openInquiry(q){
       h('p', {}, h('a', { href:'mailto:' + encodeURIComponent(q.email).replace('%40', '@') }, q.email)),
       h('div', { className:'detail' }, q.message)],
     extra:make ? [h('button', { className:'btn', type:'button', onclick:make[1] }, make[0])] : [],
-    onSave:form => setInquiry(q.id, values(form, [['status'], ['admin_notes']]))
+    onSave:form => setInquiry(q.id, values(form, [['status'], ['admin_notes']])),
+    onDelete:q.status === 'rejected' ? async () => {
+      const done = must(await db.from('inquiries').delete().eq('id', q.id).select('id'));
+      if (!done.length) throw new Error('Not deleted. This inquiry is linked to a project or editor.');
+    } : null
   });
 }
 async function setInquiry(id, data){
@@ -591,6 +628,7 @@ const VIEWS = {
     const stat = (value, label) => h('div', { className:'stat' }, h('b', {}, String(value)), h('span', {}, label));
     return [h('h2', {}, 'Overview'), h('div', { className:'stats' },
       stat(inq.filter(i => i.status === 'new').length, 'New inquiries'),
+      stat(eds.filter(e => e.status === 'applied').length, 'New editor applications'),
       stat(active.length, 'Active projects'),
       stat(active.filter(p => p.deadline && p.deadline < today()).length, 'Overdue'),
       stat(eds.filter(e => e.status === 'approved').length, 'Approved editors'),
@@ -611,14 +649,14 @@ const VIEWS = {
       ...inq.slice(0, 5).map(q => row(q.name, `${nice(q.inquiry_type)} · ${day(q.created_at)}`, q.status, () => openInquiry(q)))];
   },
   async inquiries(){
-    return listView('Inquiries', await all('inquiries'), { statuses:['new','contacted','quoted','approved','converted','closed'], types:['project','editor','other'],
+    return listView('Inquiries', await all('inquiries'), { statuses:['new','contacted','quoted','approved','converted','closed','rejected'], types:['project','editor','other'],
       text:q => `${q.name} ${q.email} ${q.message}`,
       render:q => row(q.name, `${q.email} · ${nice(q.inquiry_type)} · ${day(q.created_at)}`, q.status, () => openInquiry(q)) });
   },
   async editors(){
     return listView('Editors', await all('editors'), { statuses:SCHEMA.editors.statuses, add:() => edit('editors'),
       text:e => `${e.name} ${e.email} ${e.skills} ${e.software} ${e.experience}`,
-      render:e => row(e.name, [e.email, e.software, e.skills].filter(Boolean).join(' · '), e.status, () => edit('editors', e)) });
+      render:e => row(e.name, [e.status === 'approved' && !e.available && 'Unavailable', e.email, e.software, e.skills].filter(Boolean).join(' · '), e.status, () => edit('editors', e)) });
   },
   async projects(){
     const [pros, eds] = await Promise.all([all('projects'), all('editors')]);
@@ -636,7 +674,13 @@ const VIEWS = {
       render:p => row(`${money(p.amount)} · ${label(p)}`, [names.get(p.project_id), day(p.paid_on || p.created_at)].join(' · '), p.status, () => edit('payments', p)) });
   },
   async reviews(){
-    const rows = must(await db.from('client_reviews').select('*').order('created_at', { ascending:false }).limit(200));
+    const [rows, eds] = await Promise.all([all('client_reviews'), all('editors')]);
+    const names = new Map(eds.map(e => [e.id, e.name]));
+    const groups = new Map();
+    for (const r of rows) {
+      if (!groups.has(r.editor_id)) groups.set(r.editor_id, []);
+      groups.get(r.editor_id).push(r);
+    }
     const card = r => {
       const act = (label, className, task) => {
         const b = h('button', { type:'button', className }, label);
@@ -648,13 +692,20 @@ const VIEWS = {
         return b;
       };
       return h('div', { className:'card' }, h('b', {}, r.client_name), h('br'),
-        h('span', {}, '★'.repeat(r.rating) + '☆'.repeat(5 - r.rating)), ' ', h('span', { className:'badge' }, r.published ? 'Published' : 'Waiting'),
+        h('span', {}, stars(r.rating)), ' ', h('span', { className:'badge' }, r.published ? 'Published' : 'Waiting'),
         h('p', {}, r.comment),
         h('div', { className:'actions' },
           act(r.published ? 'Hide from website' : 'Publish on website', 'btn primary', async () => must(await db.from('client_reviews').update({ published:!r.published }).eq('id', r.id))),
           act('Delete', 'btn danger', async () => { if (confirm('Delete this review?')) must(await db.from('client_reviews').delete().eq('id', r.id)); })));
     };
-    return [h('h2', {}, 'Client reviews'), ...(rows.length ? rows.map(card) : [h('p', { className:'muted' }, 'No reviews yet.')])];
+    const group = ([id, list]) => {
+      const average = (list.reduce((t, r) => t + r.rating, 0) / list.length).toFixed(1);
+      const box = h('details', { className:'detail', open:openGroups.has(id) },
+        h('summary', {}, `${names.get(id) || 'No editor linked'} · ${list.length} review(s) · ${average} ★`), ...list.map(card));
+      box.addEventListener('toggle', () => box.open ? openGroups.add(id) : openGroups.delete(id));
+      return box;
+    };
+    return [h('h2', {}, 'Client reviews'), ...(rows.length ? [...groups].map(group) : [h('p', { className:'muted' }, 'No reviews yet.')])];
   },
   async settings(){
     const s = must(await db.from('settings').select('*').eq('id', 1).single());
@@ -683,12 +734,30 @@ const VIEWS = {
 };
 
 let current = 'overview', turn = 0;
+const openGroups = new Set();
+const stars = n => '★'.repeat(n) + '☆'.repeat(5 - n);
 const view = $('#view');
-$('#tabs').append(...Object.keys(VIEWS).map(k => h('button', { type:'button', onclick:() => show(k) }, nice(k))));
+$('#tabs').append(...Object.keys(VIEWS).map(k => {
+  const b = h('button', { type:'button', onclick:() => show(k) }, nice(k));
+  b.dataset.tab = k;
+  return b;
+}));
+async function updateBadges(){
+  if ($('#app').hidden || document.hidden) return;
+  for (const [tab, table, status] of [['inquiries','inquiries','new'], ['editors','editors','applied']]) {
+    const { count, error } = await db.from(table).select('id', { count:'exact', head:true }).eq('status', status);
+    if (error) continue;
+    const button = $(`#tabs [data-tab="${tab}"]`);
+    button.replaceChildren(nice(tab), ...(count ? [h('span', { className:'count', title:`${count} new` }, String(count))] : []));
+  }
+}
+setInterval(updateBadges, 30000);
+document.addEventListener('visibilitychange', updateBadges);
 async function show(name){
   current = name;
   const mine = ++turn;
-  [...$('#tabs').children].forEach(b => b.setAttribute('aria-current', b.textContent === nice(name) ? 'page' : 'false'));
+  [...$('#tabs').children].forEach(b => b.setAttribute('aria-current', b.dataset.tab === name ? 'page' : 'false'));
+  updateBadges();
   view.replaceChildren(h('p', { className:'muted' }, 'Loading…'));
   try {
     const nodes = await VIEWS[name]();

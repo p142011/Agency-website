@@ -90,7 +90,7 @@ async function act(button, name, args, done){
   say('');
   try {
     must(await db.rpc(name, args));
-    await loadProjects();
+    await loadProjects(true);
     say(done);
   } catch (err) {
     say(err.message || 'Something went wrong. Try again.', true);
@@ -132,17 +132,44 @@ function workForms(x){
     h('label', {}, 'Work link (Google Drive etc.). Give access only to Cutline Studio, not "anyone with the link".', url),
     h('label', {}, 'Note for admin (optional)', note), send];
 }
+const info = id => extras.projects?.[id] || { assignment:'accepted', limit:1, requests:[] };
+const fresh = new Set();      // is session mein "NEW" dikhane ke liye
+function respondBox(x){
+  const yes = h('button', { type:'button', className:'btn primary' }, 'Accept Project');
+  const no = h('button', { type:'button', className:'btn danger' }, 'Reject Project');
+  const reason = h('textarea', { maxLength:1000 });
+  const send = h('button', { type:'button', className:'btn danger' }, 'Send rejection');
+  const why = h('div', { hidden:true }, h('label', {}, 'Why are you rejecting? (admin will see this)', reason), send);
+  yes.addEventListener('click', () => { if (confirm('Accept this project?')) act(yes, 'editor_respond_assignment', { p_project:x.id, p_accept:true, p_reason:'' }, 'Project accepted.'); });
+  no.addEventListener('click', () => { why.hidden = false; reason.focus(); });
+  send.addEventListener('click', () => {
+    const text = reason.value.trim();
+    if (text.length < 5) return alert('Write a short reason.');
+    if (confirm('Reject this project? It will be removed from your list.')) act(send, 'editor_respond_assignment', { p_project:x.id, p_accept:false, p_reason:text }, 'Project rejected. The admin will see your reason.');
+  });
+  return h('div', {}, h('p', {}, h('b', {}, 'Read the requirements above, then decide.')), h('div', { className:'actions' }, yes, no), why);
+}
+function revisionsBox(x){
+  const { requests, limit } = info(x.id);
+  requests.forEach(r => r.is_new && fresh.add(r.id));
+  return h('div', {}, h('p', { className:'muted' }, `Client revisions: ${requests.length} of ${limit} used, ${Math.max(0, limit - requests.length)} left`),
+    ...requests.map(r => h('div', { className:'detail' }, h('b', {}, 'Client change request · ' + x.title + ' '),
+      fresh.has(r.id) && h('span', { className:'badge new' }, 'NEW'), h('br'), h('span', { className:'muted' }, when(r.created_at)), h('p', {}, r.message))));
+}
 function projectCard(x){
+  const waiting = info(x.id).assignment === 'pending' && !['completed','cancelled'].includes(x.status);
   const overdue = OPEN.includes(x.status) && x.deadline && x.deadline < new Date().toLocaleDateString('en-CA');
-  return h('div', { className:'card' }, h('h3', {}, x.title),
-    h('span', { className:'badge' }, STATUS[x.status] || nice(x.status)),
+  return h('div', { className:'card', id:'p-' + x.id }, h('h3', {}, x.title),
+    h('span', { className:waiting ? 'badge new' : 'badge' }, waiting ? 'New: accept or reject' : STATUS[x.status] || nice(x.status)),
     h('p', { className:'muted' }, [nice(x.priority) + ' priority', x.package && nice(x.package) + ' package',
-      x.deadline && 'Due ' + x.deadline + (overdue ? ' (overdue)' : ''), 'Revisions used: ' + x.revisions_used].filter(Boolean).join(' · ')),
+      x.deadline && 'Due ' + x.deadline + (overdue ? ' (overdue)' : ''), 'Admin corrections: ' + x.revisions_used].filter(Boolean).join(' · ')),
     h('p', {}, `Progress: ${x.progress}% `, h('progress', { max:100, value:x.progress })),
     h('div', { className:'detail' }, x.brief || 'No brief added yet.'),
     x.last_feedback && h('div', { className:'detail' }, h('b', {}, 'Admin feedback: '), x.last_feedback),
     link(x.last_link),
-    ...(OPEN.includes(x.status) ? workForms(x) : []),
+    revisionsBox(x),
+    waiting ? respondBox(x) : null,
+    ...(OPEN.includes(x.status) && !waiting ? workForms(x) : []),
     filesBox(x),
     renderHistory(x.id));
 }
@@ -384,7 +411,7 @@ function filesBox(x){
     panels.set(x.id, panel);
   }
   // Approved ya cancelled project mein naya upload nahi
-  panel.sections.forEach(s => s.setClosed(['completed','cancelled'].includes(x.status)));
+  panel.sections.forEach(s => s.setClosed(['completed','cancelled'].includes(x.status) || info(x.id).assignment === 'pending'));
   return panel.el;
 }
 
@@ -401,19 +428,70 @@ const VIEWS = {
   }
 };
 let profileView, msgBox;
-async function loadProjects(){
-  const projects = must(await db.rpc('get_my_work'));
+let extras = { projects:{}, reviews:[] }, pushCard, signature = '', target = null;
+const stars = n => '★'.repeat(n) + '☆'.repeat(5 - n);
+function reviewsBox(){
+  const list = extras.reviews || [];
+  return h('details', { className:'card' }, h('summary', {}, `My client reviews (${list.length})`),
+    ...(list.length ? list.map(r => h('div', { className:'detail' }, h('b', {}, stars(r.rating)), h('p', {}, r.comment), h('span', { className:'muted' }, when(r.created_at)))) : [h('p', { className:'muted' }, 'No published reviews yet.')]));
+}
+/* Editor kuch likh raha ho to auto refresh use na mitaye */
+const busy = () => uploading || document.activeElement?.matches('input, textarea') ||
+  [...document.querySelectorAll('#view textarea, #view input[type=url]')].some(e => e.value);
+async function loadProjects(force){
+  const [projects, more] = await Promise.all([db.rpc('get_my_work').then(must), db.rpc('get_my_editor_extras').then(must)]);
+  // "is_new" dekhne ke baad badalta hai, use change nahi maante
+  const next = JSON.stringify([projects, more], (k, v) => k === 'is_new' ? undefined : v);
+  if (!force && (next === signature || busy())) return;
+  signature = next; extras = more;
   for (const id of panels.keys()) if (!projects.some(x => x.id === id)) panels.delete(id);
-  $('#view').replaceChildren(msgBox, profileView, VIEWS.projects(projects));
+  const reviewsOpen = document.querySelector('#view details.card')?.open;
+  $('#view').replaceChildren(msgBox, pushCard, profileView, VIEWS.projects(projects), reviewsBox());
+  if (reviewsOpen) document.querySelector('#view details.card').open = true;
+  const seen = Object.values(extras.projects).flatMap(p => p.requests.filter(r => r.is_new).map(r => r.id));
+  if (seen.length && !document.hidden) db.rpc('editor_seen_revisions', { p_ids:seen }).then(() => {});
+  openTarget();
+}
+function openTarget(){
+  const card = target && document.getElementById('p-' + target);
+  if (!card) return;
+  target = null; sessionStorage.removeItem('cutline-open-project');
+  card.classList.add('focus');
+  card.scrollIntoView({ block:'start' });
+}
+function wanted(url){
+  const id = new URL(url, location.href).searchParams.get('project');
+  if (UUID.test(id || '')) sessionStorage.setItem('cutline-open-project', id);
+  target = sessionStorage.getItem('cutline-open-project');
+}
+async function notificationCard(){
+  const text = h('p', { className:'muted' }), button = h('button', { type:'button', className:'btn' });
+  const box = h('div', { className:'card' }, h('b', {}, 'Project notifications'), text, button);
+  let on = false;
+  const draw = () => {
+    text.textContent = on ? 'On for this device.' : 'Get an alert on this phone when a new project is assigned.';
+    button.textContent = on ? 'Turn off' : 'Enable notifications';
+  };
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    try { await (on ? CutlinePush.disable(db) : CutlinePush.enable(db)); on = !on; draw(); say(''); }
+    catch (err) { say(err.message || 'Could not change notifications.', true); window.scrollTo(0, 0); }
+    finally { button.disabled = false; }
+  });
+  try { on = !!await window.CutlinePush?.isOn(db); } catch {}
+  draw();
+  return box;
 }
 async function dashboard(){
   msgBox = $('#msg');
   const out = async () => {
     if (uploading && !confirm('An upload is still running. Sign out and cancel it?')) return;
     uploading = 0;
+    try { await window.CutlinePush?.disable(db); } catch {}
     await db.auth.signOut({ scope:'local' }); location.replace('editor-login.html');
   };
   $('#signout').addEventListener('click', out);
+  wanted(location.href);
   try {
     const { session } = must(await db.auth.getSession());
     if (!session) return location.replace('editor-login.html');
@@ -421,8 +499,17 @@ async function dashboard(){
     if (!profile) return say('Your editor account is not active. Please contact Cutline Studio.', true);
     profileView = VIEWS.profile(profile);
     editorId = await findEditorId(profile);
-    await loadProjects();
+    pushCard = await notificationCard();
+    await loadProjects(true);
     say('');
+    const refresh = () => { if (!document.hidden) loadProjects().catch(() => {}); };
+    setInterval(refresh, 30000);
+    document.addEventListener('visibilitychange', refresh);
+    navigator.serviceWorker?.addEventListener('message', async e => {
+      if (!e.data?.openUrl) return;
+      wanted(e.data.openUrl);
+      try { await loadProjects(); openTarget(); } catch {}
+    });
   } catch (err) {
     say(err.message || 'Could not load. Refresh the page.', true);
   }
